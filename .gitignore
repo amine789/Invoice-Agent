@@ -14,9 +14,6 @@ runs/*
 # Private: stays on this computer.
 InvoiceAgent_Project_Plan_and_2027_Roadmap.pdf
 LOG.md
-docs/handbook.md
-docs/InvoiceAgent_Handbook.pdf
-docs/schedule.md
 
 .DS_Store
 .claude/
