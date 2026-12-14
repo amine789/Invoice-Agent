@@ -1,0 +1,22 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.env
+# Datasets are licensed: never commit documents, only code and metrics.
+data/*
+!data/.gitkeep
+runs/*
+!runs/.gitkeep
+.cache/
+
+# Private: stays on this computer.
+InvoiceAgent_Project_Plan_and_2027_Roadmap.pdf
+LOG.md
+docs/handbook.md
+docs/InvoiceAgent_Handbook.pdf
+docs/schedule.md
+
+.DS_Store
+.claude/

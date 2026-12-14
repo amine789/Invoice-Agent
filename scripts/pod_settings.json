@@ -1,0 +1,14 @@
+{
+  "name": "invoice-agent-vllm",
+  "image": "vllm/vllm-openai:v0.32.0",
+  "cmd": [
+    "Qwen/Qwen2.5-VL-7B-Instruct-AWQ",
+    "--max-model-len", "16384",
+    "--gpu-memory-utilization", "0.9"
+  ],
+  "env": { "VLLM_API_KEY": "{{ RUNPOD_SECRET_vllm_api_key }}" },
+  "disk": 40,
+  "ports": ["8000/http"],
+  "gpu": { "id": "NVIDIA GeForce RTX 4090", "count": 1, "minCudaVersion": "13.0" },
+  "cloud": "SECURE"
+}
