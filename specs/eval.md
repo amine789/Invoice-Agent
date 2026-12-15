@@ -40,9 +40,12 @@ Code: `src/invoice_agent/eval/metrics.py`. Tests: `tests/test_metrics.py`.
    mostly don't, so it isn't checked there. Not coded yet.
 4. **The IBAN is not compared with the dataset's answers** (2026-12-14). 29 of the 99
    right answers have an invalid check number, so they can't be right. Instead, we count
-   how many of the model's IBANs have a valid one: 96 of 99. `score.py` still prints the
-   old comparison (69 of 99) until this is coded.
-5. **The final score uses documents we have never looked at.** The date rule and the
+   how many of the model's IBANs have a valid one: 96 of 99.
+5. **Extra text in an address is a mistake** (2026-12-15). On 6 of the 14 wrong SROIE
+   addresses, the model added a shop name, a company number or a phone number. The fix
+   belongs in the instructions, not in a friendlier rule: the vendor database compares
+   addresses later.
+6. **The final score uses documents we have never looked at.** The date rule and the
    agent are designed around the mistakes in the first 100 receipts.
 
 ## Fields per dataset
@@ -72,9 +75,14 @@ Model alone, 2026-12-14, evening:
 
 | Dataset | Result |
 |---|---|
-| Invoices | total 98/98, net amount 99/99, tax 99/99, date 99/99, invoice number 98/98, seller 94/99, tax ID 64/98, IBAN 69/99 |
+| Invoices | total 98/98, net amount 99/99, tax 99/99, date 99/99, invoice number 98/98, seller 94/99, tax ID 64/98, IBAN valid 96/99 (compared with the dataset: 69/99) |
 | SROIE | total 97/100, date 90/100, company 96/100, address 85/99 |
 | CORD | total 87/98 |
+
+Better baseline, 2026-12-15 (four new lines in the instructions; old answers in
+`runs/baseline/`): invoices tax ID 98/98, IBAN valid 97/99, total 97/98; SROIE total 92/100,
+date 89/100, company 96/100, address 89/99; CORD total 86/98. The 6 extra wrong SROIE totals
+are all empty answers.
 
 - **IBAN:** in 27 of the 30 mistakes, the dataset's IBAN is invalid and the model's is valid
   (check number). 96 of 99 of the model's IBANs are valid.

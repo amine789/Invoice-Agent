@@ -15,6 +15,7 @@ what happens next is decided by the agent loop (row 8).
 |---|---|---|---|
 | 1 | Is a required field missing? | 11 dates were missing | specified below |
 | 2 | Do the items and the tax add up to the total? | 1 total was a subtotal | planned |
+| 2b | Is the IBAN's check number valid? | 3 IBANs were misread (`O` read as `0`, `I` as `l`) | coded, 2026-12-15 |
 | 3 | Is the total printed on the document? | 2 totals were "total + tax", although the tax was already included | planned |
 
 Check 2 can't replace check 3: in those two cases "items + tax" gives exactly the
@@ -78,6 +79,24 @@ Code: `src/invoice_agent/checks.py`. Tests: `tests/test_checks.py`.
 - **Given** a receipt without vendor name and without total.
 - **Then** the result is `["vendor.name", "total"]`.
 - **Why:** the agent can then ask for everything in one call.
+
+## Check 2b: IBAN check number
+
+```python
+def valid_iban(iban: str) -> bool
+```
+
+Spaces don't count, small letters count as capitals. Valid means: 2 letters, 2 digits, then
+11 to 30 letters or digits, and the remainder of the official calculation (ISO 13616) is 1.
+Also used by `score.py`, because 29 of the 99 IBANs in the invoice dataset are invalid.
+
+A valid IBAN was almost certainly read correctly. It doesn't show that it belongs to the
+vendor: that is the vendor database's job (row 7).
+
+**CH-6: a valid IBAN passes.** `DE89 3704 0044 0532 0130 00` gives `True`.
+
+**CH-7: one changed character fails.** `DE89370400440532013001` and `GB24EIHl61175775509020`
+give `False`.
 
 ## Out of scope
 

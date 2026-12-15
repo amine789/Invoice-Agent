@@ -1,5 +1,6 @@
 from invoice_agent.normalize import parse_amount
 from datetime import datetime
+from invoice_agent.checks import valid_iban
 
 FORMATS = ["%d/%m/%Y", "%d/%m/%y", "%d %b %Y", "%d %b %y", "%Y/%m/%d", "%d/%b/%Y", "%Y%m%d", "%m/%d/%Y"]
 def parse_day(text):
@@ -36,3 +37,6 @@ def same_total(answer, right):
     answer_number = parse_amount(answer)
     right_number = parse_amount(right)
     return answer_number is not None and answer_number == right_number
+
+def valid_answer(answer, right):
+    return answer is not None and valid_iban(answer)
