@@ -528,6 +528,34 @@ Two steps:
 
 **Answer.** "Ada for reliable results, and the 4090 for its memory speed. I checked software support before comparing hardware: a cheaper GPU isn't cheaper if the engine doesn't run well on it."
 
+## ADR-009: A fixed workflow, not ReAct
+
+**Decision.** The agent loop stays a fixed workflow: read → checks → OCR → fill the flagged fields → checks again → review. The model does not choose its own tools (no ReAct). Decided 18 Dec 2026, before building anything.
+
+**What ReAct would be.** The model writes a thought and picks an action (`ocr`, `fill`, `finish`), we run it and send back the result ("observation"), and it repeats until it says finish or a step limit is reached.
+
+**Why not.**
+
+1. **The checks already decide the next step.** A missing field or a failed check always leads to the same action: read the page with OCR and fill the gap. There is no choice for a model to make.
+2. **Only two tools.** ReAct pays off when there are many tools and the right order depends on the document. With OCR and fill, the order is always the same.
+3. **Little left to fix.** The loop ran on 13 of 300 documents (run 3, 18 Dec). Most remaining errors are rounding (RM7.72 vs RM7.70), wrong labels and character misreads: no tool fixes them.
+4. **What it would cost:** more calls and tokens per document, answers that differ from run to run, and harder tests.
+
+| | Fixed workflow (built) | ReAct (rejected) |
+|---|---|---|
+| Who picks the next step | our code, from the checks | the model |
+| Model calls per document | 1, or 2 on a problem | 1 + up to N steps |
+| Same input, same steps | yes | not guaranteed |
+| Tested with | fake model, fixed answers | would need fake multi-step conversations |
+
+**Trade-off.** A fixed workflow can't handle a case we didn't foresee, such as a wrong value that no check catches (SROIE receipt 98: 38.41 instead of 73.55). Those go unnoticed, not to review.
+
+**When I'd change this.** With more tools (zoom into a region, look up a vendor, a second model), or when the right next step depends on the document and can't be decided by a rule.
+
+**Interview question: "Why didn't you use an agent framework or ReAct?"**
+
+**Answer.** "I started with the simplest loop that works: checks decide, OCR reads, the model fills only what's flagged. I considered ReAct, but the checks already decide the next step, the loop runs on 4% of documents, and the remaining errors are label noise. A model picking tools would add cost and unpredictability without a measurable gain. I'd use ReAct when the order of steps really depends on the input."
+
 # Part 5: Files
 
 ## ingest.py (ingestion)
