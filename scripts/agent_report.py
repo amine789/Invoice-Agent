@@ -1,36 +1,46 @@
+"""Summarise an agent run: problems found, what OCR filled, review, cost.
+
+Usage: .venv/bin/python scripts/agent_report.py sroie
+"""
+
 import json
 import sys
 
 name = sys.argv[1]
-groups = {}      # number of calls -> the logs of those documents
-review = []      # (document number, what is still missing)
-crashed = []     # document numbers with no usable answer
-
+logs = []
 for number, line in enumerate(open(f"runs/agent_{name}.jsonl")):
     log = json.loads(line)["log"]
     if log is None:
-        crashed.append(number)
+        print(number, "no usable answer")
         continue
-    calls = log["calls"]
-    if calls not in groups:
-        groups[calls] = []
-    groups[calls].append(log)
-    if log["review"]:
-        review.append((number, log["still_missing"]))
+    log["number"] = number
+    logs.append(log)
 
-print(f"== {name}")
-for calls in sorted(groups):
-    logs = groups[calls]
-    count = len(logs)
-    seconds = sum(log["seconds"] for log in logs) / count
-    tokens_in = sum(log["input_tokens"] for log in logs) / count
-    tokens_out = sum(log["output_tokens"] for log in logs) / count
-    print(f"{calls} call(s): {count} documents, average {seconds:.1f} s, "
-          f"{tokens_in:.0f} tokens in, {tokens_out:.0f} tokens out")
 
-retried = sum(len(groups[calls]) for calls in groups if calls > 1)
-print(f"retried: {retried}, filled: {retried - len(review)}, to review: {len(review)}")
-for number, missing in review:
-    print(f"  review {number}: still missing {missing}")
-if crashed:
-    print(f"no usable answer: {crashed}")
+def average(key, group):
+    return sum(log[key] for log in group) / len(group) if group else 0
+
+
+one = [log for log in logs if log["calls"] == 1]
+two = [log for log in logs if log["calls"] == 2]
+print(f"== {name}: {len(logs)} documents")
+for label, group in (("1 call ", one), ("2 calls", two)):
+    print(
+        f"{label}: {len(group):3} documents, average {average('seconds', group):.1f} s model, "
+        f"{average('ocr_seconds', group):.1f} s OCR, {average('input_tokens', group):.0f} tokens in, "
+        f"{average('output_tokens', group):.0f} tokens out"
+    )
+
+found, fixed = {}, {}
+for log in logs:
+    for field in log["problems"]:
+        found[field] = found.get(field, 0) + 1
+        if field not in log["still_wrong"]:
+            fixed[field] = fixed.get(field, 0) + 1
+for field in found:
+    print(f"{field}: problem in {found[field]}, solved in {fixed.get(field, 0)}")
+
+review = [log for log in logs if log["review"]]
+print(f"to review: {len(review)}")
+for log in review:
+    print(f"  {log['number']}: {list(log['still_wrong'])}")

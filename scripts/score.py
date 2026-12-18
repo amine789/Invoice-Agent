@@ -15,6 +15,8 @@ RULES = {
     "total": same_total,
     "net amount": same_total,
     "tax": same_total,
+    "cash": same_total,
+    "change": same_total,
     "date": same_date,
     "iban": valid_answer,
 }
@@ -28,33 +30,42 @@ def choose_rule(field):
 
 
 def answers_from(invoice):
-    """Give the model's answers the same names as the right answers in sources.py."""
+    """Give the model's answers the same names as the right answers in sources.py.
+
+    A field the document type doesn't have (a receipt has no invoice number) is None.
+    """
     vendor = invoice["vendor"]
+    customer = invoice.get("customer") or {}
     return {
         "total": invoice["total"],
-        "net amount": invoice["net_amount"],
+        "net amount": invoice.get("net_amount"),
         "tax": invoice["vat_amount"],
+        "cash": invoice.get("cash"),
+        "change": invoice.get("change"),
         "date": invoice["issue_date"],
-        "invoice number": invoice["invoice_number"],
+        "invoice number": invoice.get("invoice_number"),
         "company": vendor["name"],
         "address": vendor["address"],
         "seller": (vendor["name"] or "") + (vendor["address"] or ""),
-        "tax id": vendor["vat_id"],
-        "iban": vendor["iban"],
+        "tax id": vendor.get("vat_id"),
+        "iban": vendor.get("iban"),
+        "customer": (customer.get("name") or "") + (customer.get("address") or ""),
+        "customer tax id": customer.get("vat_id"),
     }
 
 
 name = sys.argv[1]
+answer_key = sys.argv[2] if len(sys.argv) > 2 else "invoice"  # "first": the answer before the agent
 counted = {}  # how many times each field was marked
 points = {}  # how many times it was right
 
 for number, line in enumerate(open(f"runs/{name}.jsonl")):
     saved = json.loads(line)
 
-    if saved["invoice"] is None:
+    if saved.get(answer_key) is None:
         answers = {}  # no usable answer: every field counts as wrong
     else:
-        answers = answers_from(saved["invoice"])
+        answers = answers_from(saved[answer_key])
 
     for field, right in saved["right"].items():
         if not right:

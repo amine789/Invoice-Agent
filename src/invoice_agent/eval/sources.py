@@ -20,11 +20,20 @@ def read_invoices(right):
         "seller": flat.get("seller"),
         "tax id": flat.get("seller_tax_id"),
         "iban": flat.get("iban"),
+        "customer": flat.get("client"),
+        "customer tax id": flat.get("client_tax_id"),
     }
 
 
 def read_cord(right):
-    return {"total": right.get("total", {}).get("total_price")}
+    total = right.get("total") or {}
+    sub_total = right.get("sub_total") or {}
+    return {
+        "total": total.get("total_price"),
+        "cash": total.get("cashprice"),
+        "change": total.get("changeprice"),
+        "tax": sub_total.get("tax_price"),
+    }
 
 
 DATASETS = {

@@ -38,7 +38,9 @@ def main() -> None:
     warn_long_code_lines(SRC.read_text(encoding="utf-8"))
     pdf = MarkdownPdf(toc_level=2)
     pdf.meta["title"] = "InvoiceAgent Engineering Handbook"
-    pdf.add_section(Section(SRC.read_text(encoding="utf-8"), paper_size="A4"), user_css=CSS)
+    text = SRC.read_text(encoding="utf-8")
+    section = Section(text, root=str(SRC.parent), paper_size="A4")  # root: where images are
+    pdf.add_section(section, user_css=CSS)
     pdf.save(OUT)
     print(f"Wrote {OUT}")
 

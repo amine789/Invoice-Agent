@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import openai
 import pytest
 
-from invoice_agent.schema import Invoice
+from invoice_agent.schema import DOCUMENT, Invoice
 from invoice_agent.vlm import INSTRUCTIONS, ExtractionError, extract
 
 MODEL = "test-model"
@@ -18,7 +18,7 @@ URL = "data:image/png;base64,AAAA"
 GOOD = {
     "document_type": "invoice",
     "vendor": {"name": "Schulz GmbH"},
-    "due_date": None,
+    "vat_amount": None,
     "total": "119,00 €",
 }
 
@@ -45,9 +45,9 @@ class FakeClient:
 
 def test_vl_1_valid_reply_becomes_an_invoice():
     result = extract([URL], FakeClient(json.dumps(GOOD)), MODEL)
-    assert isinstance(result.invoice, Invoice)
-    assert result.invoice.vendor.name == "Schulz GmbH"
-    assert result.invoice.total == "119,00 €"
+    assert isinstance(result.document, Invoice)
+    assert result.document.vendor.name == "Schulz GmbH"
+    assert result.document.total == "119,00 €"
 
 
 def test_vl_2_instructions_first_then_pages_in_order():
@@ -65,7 +65,7 @@ def test_vl_3_request_carries_schema_and_settings():
     client = FakeClient(json.dumps(GOOD))
     extract([URL], client, MODEL)
     request = client.requests[0]
-    schema = Invoice.model_json_schema()
+    schema = DOCUMENT.json_schema()
     assert request["response_format"]["type"] == "json_schema"
     assert request["response_format"]["json_schema"]["schema"] == schema
     system_text = request["messages"][0]["content"]
@@ -76,7 +76,7 @@ def test_vl_3_request_carries_schema_and_settings():
 
 
 def test_vl_4_missing_value_stays_none():
-    assert extract([URL], FakeClient(json.dumps(GOOD)), MODEL).invoice.due_date is None
+    assert extract([URL], FakeClient(json.dumps(GOOD)), MODEL).document.vat_amount is None
 
 
 def test_vl_5_cut_off_reply_raises():

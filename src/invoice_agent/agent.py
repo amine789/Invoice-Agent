@@ -1,55 +1,98 @@
-from invoice_agent.schema import Invoice
-from invoice_agent.checks import missing_fields
+"""The agent loop: read, check, and use OCR only where something is wrong.
+
+1. The model reads the picture.
+2. Our checks look for problems: a missing required field, a total that is not
+   cash - change, an IBAN with wrong check digits.
+3. No problem: done. Otherwise OCR reads the page, and the model fills only the
+   problem fields from that text. A new value is kept only if it passes the check.
+4. The checks run again. A problem that is left goes to human review.
+"""
+
+import time
+
 from openai import OpenAI
-from invoice_agent.vlm import extract
+from PIL import Image
 
-NOTES = {
-    "vendor.name": "The vendor name is missing: the company that issued the document.",
-    "invoice_number": "The invoice number is missing.",
-    "issue_date": "The date is missing: the date printed on the document.",
-    "total": "The total is missing: the amount due, not the cash handed over.",
-}
-
-def fill_missing(old: Invoice, new: Invoice) -> Invoice:
-    merged = old.model_copy(deep=True)
-    for field in missing_fields(old):
-        if field == "vendor.name":
-            merged.vendor.name = new.vendor.name
-        else:
-            setattr(merged, field, getattr(new, field))
-    return merged
+from invoice_agent.checks import check_cash, missing_fields, valid_iban
+from invoice_agent.ingest import cap_size, to_data_url
+from invoice_agent.ocr import page_lines, read_words
+from invoice_agent.schema import Document
+from invoice_agent.vlm import ExtractionError, extract, fill_from_text
 
 
-def write_note(invoice: Invoice) -> str | None:
-    missing = missing_fields(invoice)
-    if not missing:
-        return None
-    lines = [NOTES[field] for field in missing]
-    lines.append("Look at the document again and answer with the full JSON.")
-    return "\n".join(lines)
+def find_problems(document: Document) -> dict[str, str]:
+    """Each field with a problem, and the reason the model will be told."""
+    problems = {}
+    for field in missing_fields(document):
+        problems[field] = "missing"
+    if not check_cash(document):
+        problems["total"] = (
+            f"the total {document.total} is not cash {document.cash} minus "
+            f"change {document.change}. Find the amount due."
+        )
+    iban = getattr(document.vendor, "iban", None)
+    if iban and not valid_iban(iban):
+        problems["vendor.iban"] = f"{iban} has wrong check digits. Read it again."
+    return problems
 
-MAX_CALLS = 3
 
-def run_agent(urls: list[str], client: OpenAI, model: str) -> dict:
-    first = extract(urls, client, model)
-    invoice = first.invoice
-    calls = [first]
-    note = write_note(invoice)
-    while note is not None and len(calls) < MAX_CALLS:
-        follow_up = [
-            {"role": "assistant", "content": invoice.model_dump_json()},
-            {"role": "user", "content": note},
-        ]
-        again = extract(urls, client, model, follow_up)
-        calls.append(again)
-        invoice = fill_missing(invoice, again.invoice)
-        note = write_note(invoice)
-    return {
-        "invoice": invoice,
-        "calls": len(calls),
-        "input_tokens": sum(call.input_tokens for call in calls),
-        "output_tokens": sum(call.output_tokens for call in calls),
-        "seconds": sum(call.seconds for call in calls),
-        "review": note is not None,
-        "still_missing": missing_fields(invoice),
+def get_field(document: Document, field: str) -> str | None:
+    """Read a value by its name: "total" or "vendor.iban"."""
+    owner = document
+    if "." in field:
+        part, field = field.split(".")
+        owner = getattr(document, part)
+    return getattr(owner, field)
+
+
+def set_field(document: Document, field: str, value: str | None) -> None:
+    """Write a value by its name: "total" or "vendor.iban"."""
+    owner = document
+    if "." in field:
+        part, field = field.split(".")
+        owner = getattr(document, part)
+    setattr(owner, field, value)
+
+
+def run_agent(image: Image.Image, client: OpenAI, model: str) -> dict:
+    url = to_data_url(cap_size(image))
+    first = extract([url], client, model)
+    document = first.document.model_copy(deep=True)
+    log = {
+        "first": first.document.model_dump(),
+        "problems": find_problems(document),
+        "input_tokens": first.input_tokens,
+        "output_tokens": first.output_tokens,
+        "seconds": first.seconds,
+        "calls": 1,
+        "ocr_seconds": 0.0,
+        "filled": {},
+        "rejected": {},
+        "error": None,
     }
+
+    if log["problems"]:
+        start = time.perf_counter()
+        lines = page_lines(read_words(image))  # the original picture, not the smaller one
+        log["ocr_seconds"] = time.perf_counter() - start
+        try:
+            filled = fill_from_text(log["problems"], lines, client, model)
+        except ExtractionError as problem:
+            log["error"] = str(problem)  # keep the first answer
+        else:
+            log["calls"] = 2
+            log["input_tokens"] += filled.input_tokens
+            log["output_tokens"] += filled.output_tokens
+            log["seconds"] += filled.seconds
+            log["filled"] = filled.values
+            for field, value in filled.values.items():
+                if value:  # null means "not in the text": keep what we had
+                    old = get_field(document, field)
+                    set_field(document, field, value)
+                    if field in find_problems(document):  # the fix doesn't pass the check
+                        set_field(document, field, old)
+                        log["rejected"][field] = value
+
+    log["still_wrong"] = find_problems(document)
+    log["review"] = bool(log["still_wrong"])
+    return {"document": document, "log": log}

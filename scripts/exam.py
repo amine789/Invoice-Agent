@@ -21,7 +21,7 @@ for number, document in enumerate(documents.take(COUNT)):
     right = read_right(json.loads(document["ground_truth"])["gt_parse"])
     url = to_data_url(cap_size(document["image"]))
     try:
-        invoice = extract([url], client, env["IA_VLM_MODEL"]).invoice.model_dump()
+        invoice = extract([url], client, env["IA_VLM_MODEL"]).document.model_dump()
     except ExtractionError as error:
         print(number, "no usable answer:", error)
         invoice = None

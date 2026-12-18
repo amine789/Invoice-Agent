@@ -22,7 +22,7 @@ data = [
     "datasets>=2.20",        # CORD from the Hugging Face hub
     "docile-benchmark>=0.3", # official DocILE loader + evaluation
 ]
-ocr = ["python-doctr[torch]>=0.9"]
+ocr = ["rapidocr>=3.10", "onnxruntime>=1.32"]  # runs on the CPU
 dev = ["pytest>=8.2", "ruff>=0.5"]
 
 [project.scripts]

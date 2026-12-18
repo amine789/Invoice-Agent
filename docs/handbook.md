@@ -2,7 +2,7 @@
 
 Key engineering concepts and architecture decisions of InvoiceAgent, in plain language.
 
-**Last updated:** 13 Dec 2026
+**Last updated:** 17 Dec 2026
 
 # Part 1: The architect's checklist
 
@@ -24,36 +24,51 @@ Ask these questions before building any component:
 
 **Definition.** A description of what data must look like: which fields exist, their types, and which are required. It is a contract: data that does not match is rejected.
 
-**Example.** From this invoice:
+**Our schema.** There are two kinds of document, and each has its own class:
+
+![The data schema](images/data_schema.png)
+
+**How to read it.**
+- **Solid arrow = inherits.** The lower class gets every field of the one above and adds its own. The amounts sit in each type, in the order they are printed, because the model writes fields in schema order (see ADR-004). `Invoice` and `Receipt` start from `Document`; `Party` starts from `Shop`, and `Vendor` from `Party`.
+- **Dashed arrow = contains** (*composition*). The field holds that class instead of plain text.
+- **The vendor:** `Document` contains a `Shop`, so both types have one. A receipt keeps it. An invoice replaces it with a `Vendor`, which is a `Shop` plus tax ID and IBAN.
+
+**Example.** The same kind of answer for two documents:
 
 ```
-ACME GmbH                         Invoice No: 2024-117
-Musterstr. 5, Berlin              Date: 03.12.2026
-2 x Widget      à 10,00 €     20,00 €
-1 x Gadget      à 5,50 €       5,50 €
-                      Total:  25,50 €
+Receipt                               Invoice
+-------                               -------
+document_type   "receipt"             document_type    "invoice"
+vendor.name     "Corner Shop"         vendor.name      "Schulz GmbH"
+vendor.address  "Main Street 5"       vendor.address   "Hauptstr. 12, Berlin"
+issue_date      "12/03/2018"          vendor.vat_id    "DE123456789"
+vat_amount      null                  vendor.iban      "DE89 3704 0044 0532 ..."
+total           "8.20"                invoice_number   "RE-2026-0457"
+cash            "10.00"               customer.name    "Müller Consulting"
+change          "1.80"                net_amount       "124,80 €"
+                                      total            "148,51 €"   (and so on)
 ```
 
-the schema defines what to extract:
+`null` means "not found on the page". Only `document_type` and `vendor` must be there; everything else may be `null`, so the model never has to invent a value.
 
-```python
-class LineItem(BaseModel):
-    description: str
-    quantity: float
-    unit_price: float
-    amount: float
+**How a reply becomes the right class.**
 
-class Invoice(BaseModel):
-    vendor_name: str
-    invoice_number: str
-    date: str
-    total: float
-    line_items: list[LineItem]
+```
+model's reply (JSON text)
+        |
+        v
+DOCUMENT.validate_json(reply)      looks at document_type
+        |
+        +-- "invoice" --> Invoice object
+        +-- "receipt" --> Receipt object
+        +-- anything else --> error
 ```
 
-**Why it matters.** It is the shared language of the whole system: model output, validation, check tools, database, API, review UI and evaluation all use it. Changing it later means changing all of them.
+`DOCUMENT = TypeAdapter(Invoice | Receipt)` is the sorter. It also writes the JSON Schema that tells vLLM which two shapes are allowed.
 
-**Interview line.** "The schema is the contract for the whole pipeline. I defined it once in Pydantic and used it to constrain the model and validate the data."
+**Why it matters.** It is the shared language of the whole system: model output, checks, agent and evaluation all use it. Changing it later means changing all of them.
+
+**Interview line.** "The schema is the contract for the whole pipeline. Each document type has its own class, and every field in it can be scored against a right answer."
 
 ## C2. Pydantic
 
@@ -371,50 +386,57 @@ without GQA (28 KV heads): 7x bigger      ~ 3.2 GB
 
 ## ADR-004: Schema structure
 
-**Decision.** One schema for every document type. `document_type` is required; every other field is optional. Required fields are enforced per type by the agent.
+**Changed on 17 Dec 2026.** The first version was one large class for every document type. It is replaced by one class per type.
+
+**Decision.** Two classes, `Invoice` and `Receipt`, built on a shared `Document`. A field exists only if our datasets have a label (a right answer) for it. The drawing is in C1.
+
+| Field | Invoice | Receipt | Labels come from |
+|---|---|---|---|
+| vendor name, address | yes | yes | Invoices (as one text), SROIE |
+| issue_date | yes | yes | Invoices, SROIE |
+| total | yes | yes | Invoices, SROIE, CORD |
+| vat_amount | yes | yes | Invoices, CORD |
+| vendor tax ID | yes | | Invoices |
+| vendor IBAN | yes | | Invoices (many labels are invalid, so we test the check digits) |
+| invoice_number, net_amount | yes | | Invoices |
+| customer name, address, tax ID | yes | | Invoices |
+| cash, change | | yes | CORD |
+
+`document_type` has no label of its own, but the answer is known: SROIE and CORD are all receipts, the third dataset is all invoices.
+
+**Required fields** are enforced by the agent, not by the schema:
 
 ```python
-class Party(BaseModel):              # vendor and customer
-    name, address, vat_id, iban      # all str | None = None
-
-class LineItem(BaseModel):
-    description, quantity, unit_price, amount   # all str | None = None
-
-class Invoice(BaseModel):
-    document_type: Literal["invoice", "receipt", "credit_note", "other"] = Field(
-        description="invoice = payment request; "
-                    "credit_note = Gutschrift; "
-                    "receipt = proof of payment")
-    vendor: Party
-    customer: Party | None = None
-    invoice_number, issue_date, due_date         # str | None = None
-    currency, net_amount, vat_amount, total      # str | None = None
-    line_items: list[LineItem] = []
-
-REQUIRED_FIELDS = {                  # enforced by the agent, not the schema
-    "invoice":     ["vendor.name", "invoice_number", "issue_date", "total"],
-    "credit_note": ["vendor.name", "invoice_number", "issue_date", "total"],
-    "receipt":     ["vendor.name", "issue_date", "total"],   # date added 14 Dec 2026
-    "other":       ["total"],
+REQUIRED_FIELDS = {
+    "invoice": ["vendor.name", "invoice_number", "issue_date", "total"],
+    "receipt": ["vendor.name", "total"],
 }
 ```
 
+**Changed on 18 Dec 2026, after the first run with this schema:**
+- *No required date on receipts.* Most CORD receipts print no date, so 99 of 99 went through OCR and a second call for nothing, and all ended in review.
+- *Field order.* `total` came before `net_amount`, and the model put the net amount into the total (invoice totals fell from 97 to 64 of 98). The model writes fields in schema order, so the amounts now follow the printed order: net, tax, total.
+- *Receipt listed first.* 81 of 100 SROIE receipts were called "invoice" (37 before the new schema). Listing `Receipt` first in the schema is a test, not yet a result.
+
 **Why.**
-- **One schema fits everything:** only `total` appears on every document type (invoices, SROIE receipts, CORD phone photos, credit notes), so nothing else can be required for all.
-- **Who sets `document_type`:** the model, in the same single call as all other fields. `Literal` restricts it to four values; the meaning of each type is given in the prompt and in the field's `Field(description=...)`, which is included in the JSON Schema.
-- **Wrong document type:** caught two ways. The agent cross-checks for contradictions (a "receipt" with an invoice number and due date; a "credit_note" with a positive total) and routes them to review. The evaluation measures type accuracy (SROIE and CORD are all receipts, so the correct answer is known).
-- **Enforcement per type:** a missing required field is routed to review with a reason ("invoice: invoice_number missing"). Adding a document type is one new line in `REQUIRED_FIELDS`.
-- **Every field optional:** a required field forces the model to invent a value it cannot read (a hidden error). `None` makes the gap visible to the agent.
-- **Field rule:** a field is included only if an agent tool checks it or DocILE scores it. InvoiceAgent is an agent, not accounting software.
-- **Nested `Party`:** vendor and customer share the same fields.
-- **IBAN in `Party`:** it is the vendor's account. `lookup_vendor` compares it with the known vendor's IBAN; a changed IBAN is a classic invoice-fraud sign and is routed to review.
-- **Values stored as printed** (`"148,51 €"`, `"03.12.2026"`): `normalize.py` converts them per type (`parse_amount`, `parse_date`, `normalize_id`). Printed text can be matched to OCR boxes, the functions are unit-testable, and reading errors (model) stay separate from conversion errors (code).
-- **Identifiers are strings:** `invoice_number`, `vat_id`, `iban` contain letters (`RE-2026-0457`), and `int("000457")` loses leading zeros.
+- **No label, no field:** without a right answer, a wrong value would go unnoticed and we could not claim the field works.
+- **One class per type:** a receipt is never asked for an IBAN or a customer, so the agent does not search for things that cannot be there.
+- **Cash and change have their own place:** the old schema had no field for them, and the model sometimes put the cash into `total`. They also allow a check: total = cash - change.
+- **Still one model call:** the model writes `document_type` first, and that choice decides which fields may follow.
+- **Every field optional:** a required field forces the model to invent a value it cannot read. `null` makes the gap visible to the agent.
+- **Values stored as printed** (`"148,51 €"`, `"03.12.2026"`): code converts them later, so reading errors (model) stay separate from conversion errors (code).
+- **Identifiers are strings:** they contain letters (`RE-2026-0457`), and `int("000457")` loses leading zeros.
+
+**Known limits.**
+- Every document must be an invoice or a receipt. A letter or a credit note is forced into one of the two.
+- If the model picks the wrong type, the fields of the other type are lost. On 15 Dec, with the old schema, it called 63 of 100 SROIE receipts "receipt", so this number has to be watched.
+
+**Removed.** Credit notes and "other" documents, currency, due date and customer IBAN (no labels); line items (labels exist, but we do not score them).
 
 **Rejected.**
-- *Required fields in the schema:* forces invented values on receipts (no customer, no invoice number).
-- *Separate router* (a first model call classifies, then type-specific schemas): doubles model calls and cost; a wrong route breaks every field; our types share about 90% of their fields. Revisit only if the evaluation shows poor accuracy on a specific type (YAGNI: measure first).
-- Flat schema; separate `Payment` class; BIC, phone, email; typed fields filled by the model (`total: float`).
+- *Required fields in the schema:* forces invented values.
+- *A separate first call to choose the type:* doubles the calls, and the single call can choose it as well.
+- *Typed fields filled by the model* (`total: float`): mixes reading and converting.
 
 ## ADR-005: Project scope: agent + inference, no UI
 
@@ -464,6 +486,8 @@ REQUIRED_FIELDS = {                  # enforced by the agent, not the schema
 **Rejected.** Best guess (looks correct, so nobody checks it); retries inside `vlm`.
 
 **Revisit** after the evaluation: if the third call rarely fixes anything, lower the limit to 2 calls.
+
+**Update 17 Dec 2026.** Measured: asking again with the same picture recovered none of the 17 empty dates and totals on SROIE. The loop is being redesigned, see `agent.py` in Part 5.
 
 ## ADR-008: RTX 4090 for all GPU runs
 
@@ -614,6 +638,91 @@ urls -> build_messages -> request to vLLM -> cut off? -> valid Invoice? -> Extra
 **Answer.** "Modules raise errors, the loop over documents catches them. One corrupt invoice is recorded and the other 999 continue. A server that is down is a different error, so it isn't mistaken for a bad document." This is called *fault isolation*. Status: the errors are coded and tested; the loop comes with `eval`.
 
 **First real result (13 Dec).** On a test invoice we made ourselves, vendor, customer, dates, amounts and all 3 line items were correct. The IBAN came back as `null` although it is printed. One invoice proves that the parts work together, not how accurate the model is; that is the evaluation's job.
+
+## agent.py (the agent loop)
+
+**Status (17 Dec 2026).** This is the design. Built so far: `missing_fields`, `empty_fields` and `valid_iban` in `checks.py`. The OCR library (RapidOCR, runs on the CPU) is installed and tried on a few receipts. Zoom, proof and the new loop are not written yet.
+
+**Definition.** The agent reads a document, checks the result, and looks closer only where something is wrong.
+
+**The idea.** The agent does not trust the model. Every value needs proof on the page.
+
+![The agent loop](images/agent_loop.png)
+
+**Why the first version (15 Dec) was not enough.** It told the model "the date is missing, look again" and sent the same picture. On SROIE it recovered none of the 17 empty dates and totals. On CORD it retried 98 of 100 receipts, mostly for a date that is not printed (8.0 s instead of 2.2 s per document). Asking again is not the same as looking closer.
+
+**The steps**
+
+1. **Read.** The model sees the page and fills in the schema.
+2. **Check.** Our code looks for problems (table below). No problem: accept.
+3. **Locate.** OCR lists every printed word with its position. We search it for clues such as "Date", "Tax" or "IBAN".
+4. **Zoom.** Our code cuts that part out of the *original* picture, so the text is sharper than in the first look.
+5. **Read again.** The model reads only that part. The answer fills the gap, and we check again.
+
+When the step limit is reached and a problem is left, the document goes to human review with the reason.
+
+**The checks, and what they tell the model**
+
+| Check | Finds | Signal to the model |
+|---|---|---|
+| `missing_fields` | a required field is empty | "this should be there, look carefully" |
+| `empty_fields` | any other field is empty | "only if it is printed, don't force it" |
+| `valid_iban` | a misread IBAN | "the check digits are wrong" |
+| cash check (planned) | total is not cash - change | "these amounts don't fit together" |
+| proof (planned) | a value OCR did not see on the page | "this may be invented or misread" |
+
+A concrete reason instead of "look again" is called *reflection*.
+
+**The tools**
+
+| Tool | What it does | Cost |
+|---|---|---|
+| OCR | returns the printed words and their positions | no GPU needed |
+| zoom | returns one part of the page in full detail | one short model call to read it |
+
+**Why OCR and the model fit together**
+
+| | OCR | Vision model |
+|---|---|---|
+| Invents values | hardly ever | can |
+| Misreads characters | yes | yes |
+| Knows which number is the total | no | yes |
+| Gives exact positions | yes | roughly |
+
+OCR finds and proves; the model understands.
+
+**Memory**
+
+- *For this document:* what was already looked at and found, so the agent does not zoom into the same place twice. Thrown away afterwards.
+- *For each document type:* required fields and example layouts (few-shot). The examples are made up, never taken from our test documents.
+
+**What can go wrong**
+
+- **OCR misses faint text.** "Not found by OCR" raises suspicion; it never deletes a value.
+- **A wrong value can still be printed.** If the model gives the cash as the total, OCR confirms that number. Only the cash check catches it.
+- **The zoom lands in the wrong place.** The checks run again, and the step limit stops the loop.
+
+**What we measure before building on it**
+
+1. Does OCR see the right answers? Bar: at least 90% for total and date (a guess at what is useful).
+2. Do smaller first pictures lose accuracy? If not, zoom has nothing to win back.
+3. Agent vs one call: correct fields, invented values, tokens and seconds per document.
+
+**Open decision.** Who chooses the next step: our code (fixed order, as drawn) or the model (tool calling)? We build the fixed order first and compare.
+
+**Interview story: why the agent uses OCR**
+
+1. **I saw the problem.** I asked the model to look again, and it recovered none of the 17 empty dates and totals on SROIE.
+2. **I looked for the reason.** A language model gives the most *likely* answer, and it can't reliably check itself. Asking the same model again is like asking a witness to confirm their own statement. (This is the likely explanation; the retry result is measured, the reason is not proven.)
+3. **I chose a tool that is weak in different places.** OCR does not understand the page, but it rarely invents anything, and it knows where every word is.
+4. **I let code decide.** Check digits, cash - change, and proof that the value is printed.
+
+**Interview line.** "I don't ask the model if it's sure. I check whether the page agrees."
+
+**Questions to expect**
+
+- **"How much did it help?"** Not measured yet. The OCR test and the comparison with one call will give the number; until then this is an idea, not a result.
+- **"Why not OCR alone?"** On one receipt OCR reads 60.31, 60.30 and 70.30 and can't tell which one is the total. The model understands, OCR proves. There, cash - change decides: 70.30 - 10.00 = 60.30.
 
 # Part 6: vLLM
 
