@@ -1,5 +1,10 @@
 from typing import Literal
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter
+
+
+# Shown next to document_type, the first field the model writes (18 Dec: without it,
+# 81 of 100 SROIE receipts were called "invoice" because they print "TAX INVOICE").
+TYPE_RULE = "receipt if already paid (cash, change, card), even if it says Tax Invoice; invoice if it asks to be paid later"
 
 
 class Shop(BaseModel):
@@ -26,7 +31,7 @@ class Document(BaseModel):
 class Invoice(Document):
     """A request for payment."""
 
-    document_type: Literal["invoice"]
+    document_type: Literal["invoice"] = Field(description=TYPE_RULE)
     vendor: Vendor
     invoice_number: str | None = None
     customer: Party = Party()
@@ -38,11 +43,12 @@ class Invoice(Document):
 class Receipt(Document):
     """Proof of payment: already paid on the spot."""
 
-    document_type: Literal["receipt"]
+    document_type: Literal["receipt"] = Field(description=TYPE_RULE)
+    vendor: Party  # not scored, but without vat_id the tax number ended up in the address (18 Dec)
     vat_amount: str | None = None
     total: str | None = None
     cash: str | None = None
     change: str | None = None
 
 
-DOCUMENT = TypeAdapter(Receipt | Invoice)  # receipt first: to be tested (fewer receipts called invoices?)
+DOCUMENT = TypeAdapter(Invoice | Receipt)  # order tested 18 Dec: receipt first changed nothing

@@ -11,7 +11,7 @@ import openai
 import pytest
 
 from invoice_agent.schema import DOCUMENT, Invoice
-from invoice_agent.vlm import INSTRUCTIONS, ExtractionError, extract
+from invoice_agent.vlm import ANSWER_FORMAT, EXAMPLES, INSTRUCTIONS, ExtractionError, extract
 
 MODEL = "test-model"
 URL = "data:image/png;base64,AAAA"
@@ -69,7 +69,7 @@ def test_vl_3_request_carries_schema_and_settings():
     assert request["response_format"]["type"] == "json_schema"
     assert request["response_format"]["json_schema"]["schema"] == schema
     system_text = request["messages"][0]["content"]
-    assert json.loads(system_text.removeprefix(INSTRUCTIONS)) == schema
+    assert json.loads(system_text.removeprefix(INSTRUCTIONS + EXAMPLES + ANSWER_FORMAT)) == schema
     assert request["model"] == MODEL
     assert request["temperature"] == 0
     assert request["max_tokens"] == 2048

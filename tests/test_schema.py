@@ -72,5 +72,17 @@ def test_amounts_come_in_the_printed_order():
     assert fields.index("net_amount") < fields.index("vat_amount") < fields.index("total")
 
 
-def test_receipt_is_the_first_choice_in_the_schema():
-    assert DOCUMENT.json_schema()["anyOf"][0]["$ref"].endswith("Receipt")
+def test_the_type_rule_sits_on_the_type_field():
+    """The model chooses the type as its first word: the rule must be right there (18 Dec)."""
+    for kind in ("Invoice", "Receipt"):
+        field = DOCUMENT.json_schema()["$defs"][kind]["properties"]["document_type"]
+        assert "Tax Invoice" in field["description"]
+
+
+def test_a_receipt_has_a_place_for_the_tax_number():
+    """Without it, "GST Reg No: 000670224384" was written into the address (10 of 20 errors)."""
+    receipt = DOCUMENT.validate_python(
+        {"document_type": "receipt", "vendor": {"name": "Shop", "vat_id": "000670224384"}}
+    )
+    assert receipt.vendor.vat_id == "000670224384"
+    assert not hasattr(receipt.vendor, "iban")

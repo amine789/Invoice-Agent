@@ -416,7 +416,9 @@ REQUIRED_FIELDS = {
 **Changed on 18 Dec 2026, after the first run with this schema:**
 - *No required date on receipts.* Most CORD receipts print no date, so 99 of 99 went through OCR and a second call for nothing, and all ended in review.
 - *Field order.* `total` came before `net_amount`, and the model put the net amount into the total (invoice totals fell from 97 to 64 of 98). The model writes fields in schema order, so the amounts now follow the printed order: net, tax, total.
-- *Receipt listed first.* 81 of 100 SROIE receipts were called "invoice" (37 before the new schema). Listing `Receipt` first in the schema is a test, not yet a result.
+- *Receipt listed first:* tested, changed nothing (81 of 100 SROIE receipts still called "invoice"). Undone.
+- *Type rule on the field, plus examples in the prompt:* the model writes `document_type` first, so the rule now sits on that field, and the prompt shows three short examples ("TAX INVOICE ... CASH ... CHANGE → receipt"). SROIE receipts typed right: 19 → 77 of 100, CORD 73 → 100 of 100.
+- *Tax ID back on receipts* (`vendor: Party`): not scored, but without a place for it, the model wrote "GST Reg No: ..." into the address (10 of 20 address errors). An exception to "no label, no field": the field keeps wrong text out of a scored one.
 
 **Why.**
 - **No label, no field:** without a right answer, a wrong value would go unnoticed and we could not claim the field works.

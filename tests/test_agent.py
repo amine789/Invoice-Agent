@@ -110,3 +110,46 @@ def test_a_failed_fill_call_keeps_the_first_answer():
     result = agent.run_agent(PAGE, model, "m")
     assert result["log"]["error"] and result["document"].issue_date == "11/04/18"
     assert DOCUMENT.validate_python(result["log"]["first"]).total is None
+
+
+INVOICE = {
+    "document_type": "invoice", "vendor": {"name": "Schulz", "iban": None},
+    "invoice_number": "1", "issue_date": "03.12.2026", "total": "5",
+}
+
+
+def ocr_shows(monkeypatch, lines):
+    monkeypatch.setattr(agent, "page_lines", lambda words: lines)
+
+
+def test_an_invoice_without_iban_and_none_printed_needs_no_second_call(monkeypatch):
+    ocr_shows(monkeypatch, ["Invoice no: 1", "Total 5"])
+    model = FakeModel(INVOICE)
+    result = agent.run_agent(PAGE, model, "m")
+    assert len(model.requests) == 1 and result["log"]["review"] is False
+
+
+def test_an_empty_iban_is_filled_when_ocr_sees_one(monkeypatch):
+    """18 Dec run: 11 invoices had an empty IBAN although it was printed."""
+    ocr_shows(monkeypatch, ["Invoice no: 1", "IBAN: GB82 WEST 1234 5698 7654 32"])
+    model = FakeModel(INVOICE, fill={"vendor.iban": "GB82WEST12345698765432"})
+    result = agent.run_agent(PAGE, model, "m")
+    assert "IBAN is printed" in result["log"]["problems"]["vendor.iban"]
+    assert result["document"].vendor.iban == "GB82WEST12345698765432"
+    assert result["log"]["review"] is False
+
+
+def test_a_misread_iban_from_ocr_is_rejected(monkeypatch):
+    ocr_shows(monkeypatch, ["IBAN: GB82 WEST 1234 5698 7654 33"])
+    model = FakeModel(INVOICE, fill={"vendor.iban": "GB82WEST12345698765433"})
+    result = agent.run_agent(PAGE, model, "m")
+    assert result["document"].vendor.iban is None
+    assert result["log"]["rejected"] == {"vendor.iban": "GB82WEST12345698765433"}
+    assert result["log"]["review"] is True
+
+
+def test_a_receipt_never_looks_for_an_iban(monkeypatch):
+    ocr_shows(monkeypatch, ["IBAN: GB82 WEST 1234 5698 7654 32"])
+    model = FakeModel(RECEIPT)
+    result = agent.run_agent(PAGE, model, "m")
+    assert len(model.requests) == 1 and result["log"]["ocr_seconds"] == 0.0

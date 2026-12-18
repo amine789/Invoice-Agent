@@ -64,7 +64,7 @@ def contains(page, cls, field, right_edge, top, target_x, target_y):
     page.draw_polyline(tip, color=HOLDS, width=1.4)
 
 
-page = pymupdf.open().new_page(width=640, height=405)
+page = pymupdf.open().new_page(width=650, height=470)
 
 # Left: the documents. Right: the classes their vendor and customer fields hold.
 bottom = box(page, 95, 10, 185, "Document", "what both types have", own_fields(Document), SHARED)
@@ -72,25 +72,34 @@ page.draw_line((187, bottom), (187, bottom + 14), color=SHARED, width=1.3)
 page.draw_line((85, bottom + 14), (277, bottom + 14), color=SHARED, width=1.3)
 arrow(page, (85, bottom + 14), (85, 180), SHARED)
 arrow(page, (277, bottom + 14), (277, 180), SHARED)
-box(page, 10, 180, 150, "Receipt", "Document, plus:", own_fields(Receipt), RECEIPT)
-box(page, 185, 180, 185, "Invoice", "Document, plus:", own_fields(Invoice), INVOICE)
+receipt_bottom = box(page, 10, 180, 150, "Receipt", "Document, plus:", own_fields(Receipt), RECEIPT)
+invoice_bottom = box(page, 185, 180, 185, "Invoice", "Document, plus:", own_fields(Invoice), INVOICE)
 
 bottom = box(page, 470, 10, 155, "Shop", "a name and address", own_fields(Shop), SHARED)
 arrow(page, (547, bottom), (547, 215), SHARED)
 bottom = box(page, 470, 215, 155, "Party", "Shop, plus:", own_fields(Party), INVOICE)
 arrow(page, (547, bottom), (547, 320), SHARED)
-box(page, 470, 320, 155, "Vendor", "Party, plus:", own_fields(Vendor), INVOICE)
+vendor_bottom = box(page, 470, 320, 155, "Vendor", "Party, plus:", own_fields(Vendor), INVOICE)
 
 contains(page, Document, "vendor: Shop", 280, 10, 470, 76)
 contains(page, Invoice, "customer: Party", 370, 180, 470, 263)
 contains(page, Invoice, "vendor: Vendor", 370, 180, 470, 352)
 
+# Receipt's vendor: under everything, into Party from the right, so no line is crossed.
+y = 180 + 49 + LINE * own_fields(Receipt).index("vendor: Party")
+low = max(invoice_bottom, vendor_bottom) + 14
+points = [(160, y), (172, y), (172, low), (640, low), (640, 248), (625, 248)]
+for start, end in zip(points, points[1:]):
+    page.draw_line(start, end, color=HOLDS, width=1.4, dashes="[4 3]")
+page.draw_polyline([(632, 244), (625, 248), (632, 252)], color=HOLDS, width=1.4)
+
 # What the two kinds of line mean.
-arrow(page, (22, 335), (22, 360), SHARED)
-page.insert_text((40, 351), "inherits: gets all its fields, adds more", fontname="helv", fontsize=9.5)
-page.draw_line((12, 380), (32, 380), color=HOLDS, width=1.4, dashes="[4 3]")
-page.draw_polyline([(25, 376), (32, 380), (25, 384)], color=HOLDS, width=1.4)
-page.insert_text((40, 383), "contains: this field holds that class", fontname="helv", fontsize=9.5)
+key = low + 22
+arrow(page, (22, key), (22, key + 22), SHARED)
+page.insert_text((40, key + 15), "inherits: gets all its fields, adds more", fontname="helv", fontsize=9.5)
+page.draw_line((252, key + 11), (272, key + 11), color=HOLDS, width=1.4, dashes="[4 3]")
+page.draw_polyline([(265, key + 7), (272, key + 11), (265, key + 15)], color=HOLDS, width=1.4)
+page.insert_text((280, key + 15), "contains: this field holds that class", fontname="helv", fontsize=9.5)
 
 OUT.parent.mkdir(exist_ok=True)
 page.get_pixmap(dpi=200).save(OUT)

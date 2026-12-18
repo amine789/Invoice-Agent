@@ -2,7 +2,8 @@
 
 1. The model reads the picture.
 2. Our checks look for problems: a missing required field, a total that is not
-   cash - change, an IBAN with wrong check digits.
+   cash - change, an IBAN with wrong check digits. An invoice without an IBAN is
+   suspicious: OCR looks for one, and if one is printed, it is a problem too.
 3. No problem: done. Otherwise OCR reads the page, and the model fills only the
    problem fields from that text. A new value is kept only if it passes the check.
 4. The checks run again. A problem that is left goes to human review.
@@ -15,13 +16,16 @@ from PIL import Image
 
 from invoice_agent.checks import check_cash, missing_fields, valid_iban
 from invoice_agent.ingest import cap_size, to_data_url
-from invoice_agent.ocr import page_lines, read_words
+from invoice_agent.ocr import iban_printed, page_lines, read_words
 from invoice_agent.schema import Document
 from invoice_agent.vlm import ExtractionError, extract, fill_from_text
 
 
-def find_problems(document: Document) -> dict[str, str]:
-    """Each field with a problem, and the reason the model will be told."""
+def find_problems(document: Document, lines: list[str] | None = None) -> dict[str, str]:
+    """Each field with a problem, and the reason the model will be told.
+
+    lines: the OCR text, once we have it. Only needed for the empty IBAN.
+    """
     problems = {}
     for field in missing_fields(document):
         problems[field] = "missing"
@@ -33,7 +37,14 @@ def find_problems(document: Document) -> dict[str, str]:
     iban = getattr(document.vendor, "iban", None)
     if iban and not valid_iban(iban):
         problems["vendor.iban"] = f"{iban} has wrong check digits. Read it again."
+    if needs_iban_search(document) and lines and iban_printed(lines):
+        problems["vendor.iban"] = "missing, but an IBAN is printed on the page. Use the vendor's."
     return problems
+
+
+def needs_iban_search(document: Document) -> bool:
+    """An invoice without an IBAN: maybe none is printed, maybe the model missed it."""
+    return document.document_type == "invoice" and not document.vendor.iban
 
 
 def get_field(document: Document, field: str) -> str | None:
@@ -71,10 +82,14 @@ def run_agent(image: Image.Image, client: OpenAI, model: str) -> dict:
         "error": None,
     }
 
-    if log["problems"]:
+    lines = None
+    if log["problems"] or needs_iban_search(document):
         start = time.perf_counter()
         lines = page_lines(read_words(image))  # the original picture, not the smaller one
         log["ocr_seconds"] = time.perf_counter() - start
+        log["problems"] = find_problems(document, lines)
+
+    if log["problems"]:
         try:
             filled = fill_from_text(log["problems"], lines, client, model)
         except ExtractionError as problem:
@@ -89,10 +104,10 @@ def run_agent(image: Image.Image, client: OpenAI, model: str) -> dict:
                 if value:  # null means "not in the text": keep what we had
                     old = get_field(document, field)
                     set_field(document, field, value)
-                    if field in find_problems(document):  # the fix doesn't pass the check
+                    if field in find_problems(document, lines):  # the fix doesn't pass the check
                         set_field(document, field, old)
                         log["rejected"][field] = value
 
-    log["still_wrong"] = find_problems(document)
+    log["still_wrong"] = find_problems(document, lines)
     log["review"] = bool(log["still_wrong"])
     return {"document": document, "log": log}

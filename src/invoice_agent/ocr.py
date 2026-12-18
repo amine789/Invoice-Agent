@@ -11,6 +11,7 @@ from functools import cache
 from PIL import Image
 from rapidocr import RapidOCR
 
+from invoice_agent.checks import valid_iban
 from invoice_agent.eval.metrics import parse_day
 from invoice_agent.normalize import parse_amount
 
@@ -82,3 +83,21 @@ def dates_in(words: list[Word]) -> list[str]:
         if any(parse_day(part) is not None for part in parts):
             found.append(word.text)
     return found
+
+
+# Two letters, two check digits, then 11 to 30 letters or digits: GB80ESDN56327720432862.
+IBAN_SHAPE = re.compile(r"[A-Z]{2}\d{2}[A-Z0-9]{11,30}")
+
+
+def iban_printed(lines: list[str]) -> bool:
+    """Is an IBAN printed? OCR may split it into groups: "GB80 ESDN 5632 ...".
+
+    The shape alone also matches receipt numbers ("Invoice #: OR18061602170510") and
+    till codes, so a match counts only if its line says IBAN or its check digits are right
+    (18 Dec replay: 11 of 11 invoice IBANs kept, 12 of 12 receipt matches dropped).
+    """
+    for line in lines:
+        for match in IBAN_SHAPE.finditer(line.replace(" ", "")):
+            if "IBAN" in line.upper() or valid_iban(match.group()):
+                return True
+    return False
