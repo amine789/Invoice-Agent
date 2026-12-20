@@ -173,19 +173,268 @@ completely new request.
 
 **Not calculated yet:** TTFT, TPOT, and the roofline (how much of the memory bandwidth we use).
 
-### Run 2: batch size (Wed 23 Dec, Experiment 3)
+### Run 2: batch size (Sun 20 Dec, Experiment 3)
 
-Fill in "Calculated" from Run 1 before starting.
+100 SROIE receipts sent with `scripts/agent_exam.py sroie --parallel B`, after one
+warm-up request. B = how many documents are sent at the same time.
 
-| B | Intensity | Throughput, calculated | Throughput, measured | TPOT, measured | p95 latency | Why the gap? |
-|---|---|---|---|---|---|---|
-| 1 | | | | | | |
-| 4 | | | | | | |
-| 16 | | | | | | |
-| 64 | | | | | | |
+| B | Intensity | Throughput, calculated | Throughput, measured | Compute utilization (MFU) | TPOT, measured | p95 latency | Why the gap? |
+|---|---|---|---|---|---|---|---|
+| 1 | 2 | 0.74 | 0.53 | 14% | not measured | 2.98 s | lower: GPU below spec speed, internet, OCR on 24 documents |
+| 4 | 8 | 1.8 | 2.02 | 53% | not measured | 3.45 s | higher: outside work overlaps, prefix cache |
+| 16 | 25 | 2.9 | 4.39 | 115% | not measured | 5.70 s | above the ceiling: prefix cache, prefill and decode mixed, peak maybe higher |
+| 64 | 56 | 3.4 | 3.96 | 104% | not measured | 16.83 s | below B = 16: run too short (tail), OCR competes for the CPU, slower decode steps |
+
+Throughput in documents per second. TPOT needs the time of the first token, which we
+don't record (no streaming).
 
 Question: where does the curve flatten, and which limit is it: compute, KV-cache
 reads, or KV-cache memory?
+
+**A. Intensity: how much arithmetic per byte loaded**
+
+Intensity = calculations ÷ bytes read from memory, for one writing (decode) step. It is
+worked out from the model, before running anything.
+
+Inputs:
+- `params` = 7.6 billion weights in the language model (Qwen2.5-7B; the "7B" is rounded).
+  The image encoder is left out: it runs once, while reading the picture.
+- 2 calculations per weight per token: one multiply, one add (`w1·x1 + w2·x2 + ...`).
+  So one token costs 2 × 7.6 billion = 15.2 billion calculations.
+- `weights` = 7.2 GB, read once per step and shared by all B documents.
+- KV cache of one document: 57,344 bytes per token × about 2,775 tokens (2,700 read,
+  growing to 2,850 while writing) = about 0.16 GB. Each document's cache is read at every
+  step, because attention looks back at all earlier tokens. It is not shared.
+- Crossover of the RTX 4090: 165 trillion calculations per second ÷ 1,008 GB per second
+  = about **164 calculations per byte**.
+
+| B | Calculations per step | Bytes read per step | Intensity |
+|---|---|---|---|
+| 1 | 1 × 15.2 = 15.2 billion | 7.2 + 1 × 0.16 = 7.4 GB | 2 |
+| 4 | 4 × 15.2 = 61 billion | 7.2 + 4 × 0.16 = 7.8 GB | 8 |
+| 16 | 16 × 15.2 = 243 billion | 7.2 + 16 × 0.16 = 9.8 GB | 25 |
+| 32 | 32 × 15.2 = 486 billion | 7.2 + 32 × 0.16 = 12.3 GB | 39.5 |
+| 64 | 64 × 15.2 = 973 billion | 7.2 + 64 × 0.16 = 17.4 GB | 56 |
+
+**What it means**
+- **Picture it as a kitchen.** The calculators are a fast cook, and memory is the delivery
+  truck. Intensity is how much cooking is done per kilo delivered. Below 164, the cook
+  waits for the truck (memory-bound). Above 164, the truck waits for the cook
+  (compute-bound).
+- **Writing is memory-bound at every B we test,** even 64 (56 is far below 164).
+- **Batching raises intensity, but less and less.** The weights are shared, but each
+  document brings its own 0.16 GB of cache. From 32 to 64 documents, intensity only goes
+  from 39.5 to 56. At 64, the caches (10 GB) weigh more than the weights (7.2 GB).
+- **For long documents like ours, writing never reaches the compute limit.** If B grows
+  without end, intensity approaches 15.2 billion ÷ 0.16 GB = about 95, still below 164.
+- **What helps writing:** less to load per step. Smaller weights (AWQ), a smaller KV cache
+  (fewer image tokens, FP8 cache), or faster memory. A faster cook with the same memory
+  would not help.
+- **Reading the picture (prefill) is different:** thousands of tokens use the same weights
+  in one go, so its intensity is in the thousands. Reading is compute-bound.
+
+**B. Throughput, calculated with the roofline**
+
+*What throughput is*
+
+```
+throughput = documents finished ÷ time taken
+time taken = prefill time + decode time
+```
+
+*How each part grows with B*
+- **Prefill** (reading the picture and prompt) is done for each document separately:
+  B × prefill per document.
+- **Decode** (writing the answer) is done by all B documents together, one token per step:
+  output tokens × time per step.
+
+```
+throughput = B ÷ (B × prefill per document  +  output tokens × time per step)
+```
+
+*The roofline: each part has its own limit*
+
+| Part | Limit | Formula |
+|---|---|---|
+| Prefill per document | compute | 2 × params × input tokens ÷ peak |
+| Time per decode step | memory | (weights + B × KV cache per document) ÷ bandwidth |
+
+The GPU's peak: cores × clock × calculations per core per tick. For the tensor cores of
+the RTX 4090, the spec sheet gives about 165 trillion per second (the ordinary cores:
+16,384 × 2.52 billion ticks × 2 = 82.6 trillion).
+
+*Inputs*
+
+| Input | Value | Where it comes from |
+|---|---|---|
+| params | 7.6 billion | the model's description |
+| weights | 7.2 GB | vLLM startup log |
+| KV cache per document | 0.16 GB (57,344 bytes × 2,775 tokens) | model build, token counts |
+| input tokens | 2,700 | counted by vLLM, 18 Dec runs |
+| output tokens | 150 | counted by vLLM, 18 Dec runs |
+| peak | 165 trillion per second | spec sheet |
+| bandwidth | 1008 GB per second | spec sheet |
+
+Token counts come from earlier runs: how much the model writes depends on the receipt, so
+it can't come from theory. The workload is counted, the time is calculated.
+
+*Step 1: prefill per document*
+
+```
+2 × 7.6 billion × 2,700 tokens ≈ 41 trillion calculations
+41 trillion ÷ 165 trillion per second ≈ 0.25 s
+```
+
+*Step 2: decode, per step and for 150 steps*
+
+GB ÷ (GB per second) = seconds; × 1,000 = milliseconds.
+
+| B | Bytes per step | Time per step | 150 steps |
+|---|---|---|---|
+| 1 | 7.2 + 0.16 = 7.4 GB | 7.4 ÷ 1008 = 7.3 ms | 1.1 s |
+| 4 | 7.2 + 0.64 = 7.8 GB | 7.7 ms | 1.2 s |
+| 16 | 7.2 + 2.56 = 9.8 GB | 9.7 ms | 1.45 s |
+| 64 | 7.2 + 10.24 = 17.4 GB | 17.3 ms | 2.6 s |
+
+*Step 3: throughput*
+
+| B | Prefill (B × 0.25 s) | Decode | Throughput | Longest part |
+|---|---|---|---|---|
+| 1 | 0.25 s | 1.1 s | 1 ÷ 1.35 = **0.74** | decode |
+| 4 | 1.0 s | 1.2 s | 4 ÷ 2.2 = **1.8** | about equal |
+| 16 | 4.0 s | 1.45 s | 16 ÷ 5.45 = **2.94** | prefill |
+| 64 | 16 s | 2.6 s | 64 ÷ 18.6 = **3.45** | prefill |
+
+*The ceilings*
+
+1. **Compute ceiling: about 4 documents per second.** As B grows, B × 0.25 s gets huge and
+   the decode time barely matters:
+   ```
+   throughput ≈ B ÷ (B × 0.25 s) = 1 ÷ 0.25 s = 4 documents per second
+   ```
+   B cancels out: each picture needs 0.25 s of full compute, and no batch size changes that.
+2. **Memory ceiling on B: about 75 documents.** vLLM's KV cache holds 215,728 tokens, and
+   each SROIE document needs up to 2,850, so 215,728 ÷ 2,850 ≈ 75 fit at once (invoices:
+   about 56). Beyond that, documents wait in a queue.
+3. **KV-cache reads slow decode:** at B = 64, each step reads 10 GB of caches against
+   7.2 GB of weights.
+
+| Limit | Comes from | What it caps |
+|---|---|---|
+| about 4 docs/s | prefill compute (0.25 s per picture) | throughput |
+| about 75 documents | KV cache memory | B, documents in progress at once |
+| slower decode steps | KV cache reads | the decode part of the time |
+
+**What it means:** small B, decode dominates, and batching gives a big gain (shared weight
+reads). Large B, prefill dominates, and throughput flattens near 4 documents per second.
+Above about 75 at once, there is no gain at all: compute and memory are both full, and
+documents only wait longer.
+
+**Limits of this calculation:** it assumes the full spec-sheet speed for both parts (real
+runs reach less), counts the shared prompt for every document (vLLM's prefix cache
+computes it once), and leaves out the image encoder, the internet and OCR.
+
+**C. Compute utilization (MFU): how busy the calculators were**
+
+```
+MFU = calculations actually done per second ÷ peak calculations per second
+```
+
+*Step 1: calculations per document* (all tokens, read and written)
+
+```
+2 × 7.6 billion × (2,700 + 150) = 2 × 7.6 billion × 2,850 ≈ 43.3 trillion
+```
+
+*Step 2: calculations actually done per second*
+
+```
+measured documents per second × calculations per document
+```
+
+The units cancel: (documents / second) × (calculations / document) = calculations / second.
+Like a bakery: 2 cakes per hour × 10 minutes of oven each = 20 minutes of oven per hour,
+so the oven is busy 20 ÷ 60 = 33% of the time.
+
+*Step 3: divide by the peak (165 trillion per second)*
+
+| B | Measured throughput | Calculations per second | MFU |
+|---|---|---|---|
+| 1 | 0.53 docs/s | 0.53 × 43.3 = 23 trillion | 23 ÷ 165 = **14%** |
+| 4 | 2.02 docs/s | 2.02 × 43.3 = 87.5 trillion | 87.5 ÷ 165 = **53%** |
+| 16 | 4.39 docs/s | 4.39 × 43.3 = 190 trillion | 190 ÷ 165 = **115%** |
+| 64 | 3.96 docs/s | 3.96 × 43.3 = 171 trillion | 171 ÷ 165 = **104%** |
+
+*What it means*
+- **B = 1, 14%:** the calculators mostly wait. Decode loads all the weights for one token
+  of one document.
+- **B = 4, 53%:** the same weight loads serve 4 documents, so the calculators are busy
+  half the time.
+- **B = 16 and 64, above 100%:** impossible, so our count is off. Either the GPU did less
+  work per document than we counted (most likely the prefix cache: the shared prompt and
+  schema are computed once, not for each document), or the peak is higher than 165
+  trillion (the card does about twice that with lower-precision sums).
+- **From about B = 16 the GPU is saturated:** throughput stops growing (4.39 at 16, 3.96
+  at 64), and more documents only add waiting.
+- **MFU says nothing about how many documents fit.** That is a memory limit (about 75
+  SROIE documents), and this run didn't go above it.
+
+**D. What limits what**
+
+| | Limited by | Grows with |
+|---|---|---|
+| prefill | arithmetic (compute) | number of documents × input tokens |
+| decode | memory reads (weights + caches) | the KV cache, which grows with B |
+| how many fit | memory space | the KV cache |
+
+- **Prefill fills the calculators** because of the sheer amount of arithmetic: about 41
+  trillion calculations per document, and 16 documents need 16 times that. It never waits
+  for memory, because each weight is used for thousands of tokens at once.
+- **The growing KV cache does two other things:** it takes memory space (0.16 GB per
+  document, so about 75 fit), and it slows each decode step (every step reads every
+  document's cache: 7.3 ms at B = 1, 17.3 ms at B = 64).
+- **Both are true at once at large B:** prefill fills the calculators, decode waits for
+  memory. The GPU as a whole is saturated, because prefill takes most of the time.
+
+**E. Why the gaps**
+
+*B = 1: measured lower (0.53 vs 0.74).* The calculation is a best case. The GPU's memory
+reaches maybe 70–80% of its spec speed, so each decode step takes longer than 7.3 ms. And
+time outside the GPU adds directly: the internet trip, preparing the picture, and OCR plus
+a second call on 24 of the 100 documents (OCR about 0.85 s each).
+
+*B = 4: measured higher (2.02 vs 1.8).* Two things the formula ignores start to help:
+1. **Overlap:** while one document is on the internet or in OCR, the GPU works on the
+   other three. The formula adds that time; in reality it is hidden.
+2. **The prefix cache:** every request starts with the same instructions, examples and
+   schema. vLLM computes their KV cache once and reuses it, so only the picture is new
+   work. The formula counts all 2,700 input tokens for every document.
+
+*B = 16: measured much higher (4.39 vs 2.9), above the ceiling of 4.* The ceiling is
+1 ÷ 0.25 s, so passing it means prefill really takes less than 0.25 s per document:
+1. the prefix cache (fewer tokens computed per document)
+2. **prefill and decode run at the same time:** the formula adds them as if they took
+   turns, but vLLM mixes them in the same GPU step (new documents are read while others
+   write), so part of the decode time disappears
+3. the peak may be higher than 165 trillion (about twice that with lower-precision sums)
+
+*B = 64: higher than calculated, but lower than B = 16 (3.96 vs 4.39).*
+- **The run was too short:** only 100 documents. The GPU runs full briefly, then empties
+  while the last ones finish. The total time (25.2 s) is almost the slowest document's
+  latency (25.06 s), so the tail decides the result. A fair test needs about 300.
+- OCR competes for the Mac's CPU when many documents need it at once.
+- Decode steps are slower: 10 GB of caches plus 7.2 GB of weights per step.
+
+**Answer to the question**
+- **The curve flattens around B = 16** (8× the throughput of B = 1, p95 latency 5.7 s).
+- **The limit is compute:** prefill fills the calculators.
+- **Not KV-cache memory:** 64 documents fit (the limit is about 75).
+- **KV-cache reads** slow decode at 64, but decode is a small part of the time there.
+
+**Lesson:** the roofline gets the shape right (fast growth, then a flat top, compute as the
+limit), but not the exact numbers. It ignores the prefix cache and the overlap of prefill,
+decode and work outside the GPU. To be checked next: prefix cache on vs off, and how many
+of the 2,700 input tokens are shared.
 
 ### Later runs
 

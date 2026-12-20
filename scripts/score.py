@@ -79,7 +79,9 @@ for number, line in enumerate(open(f"runs/{name}.jsonl")):
         model_answer = answers.get(field)
         rule = choose_rule(field)
 
-        if rule(model_answer, right):
+        # A few CORD labels list two values (55,834 and 55,800 after rounding): either is right.
+        choices = right if isinstance(right, list) else [right]
+        if any(rule(model_answer, choice) for choice in choices):
             points[field] = points[field] + 1
         else:
             print(number, field, "| model:", model_answer, "| right:", right)

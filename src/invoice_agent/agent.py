@@ -65,7 +65,13 @@ def set_field(document: Document, field: str, value: str | None) -> None:
     setattr(owner, field, value)
 
 
+def step(name: str, seconds: float, input_tokens: int = 0, output_tokens: int = 0) -> dict:
+    """One line of the log: what ran, how long it took, how many tokens it used."""
+    return {"step": name, "seconds": seconds, "input_tokens": input_tokens, "output_tokens": output_tokens}
+
+
 def run_agent(image: Image.Image, client: OpenAI, model: str) -> dict:
+    start = time.perf_counter()  # total latency: everything a user waits for
     url = to_data_url(cap_size(image))
     first = extract([url], client, model)
     document = first.document.model_copy(deep=True)
@@ -80,13 +86,15 @@ def run_agent(image: Image.Image, client: OpenAI, model: str) -> dict:
         "filled": {},
         "rejected": {},
         "error": None,
+        "steps": [step("read", first.seconds, first.input_tokens, first.output_tokens)],
     }
 
     lines = None
     if log["problems"] or needs_iban_search(document):
-        start = time.perf_counter()
+        ocr_start = time.perf_counter()
         lines = page_lines(read_words(image))  # the original picture, not the smaller one
-        log["ocr_seconds"] = time.perf_counter() - start
+        log["ocr_seconds"] = time.perf_counter() - ocr_start
+        log["steps"].append(step("ocr", log["ocr_seconds"]))
         log["problems"] = find_problems(document, lines)
 
     if log["problems"]:
@@ -100,6 +108,7 @@ def run_agent(image: Image.Image, client: OpenAI, model: str) -> dict:
             log["output_tokens"] += filled.output_tokens
             log["seconds"] += filled.seconds
             log["filled"] = filled.values
+            log["steps"].append(step("fill", filled.seconds, filled.input_tokens, filled.output_tokens))
             for field, value in filled.values.items():
                 if value:  # null means "not in the text": keep what we had
                     old = get_field(document, field)
@@ -110,4 +119,5 @@ def run_agent(image: Image.Image, client: OpenAI, model: str) -> dict:
 
     log["still_wrong"] = find_problems(document, lines)
     log["review"] = bool(log["still_wrong"])
+    log["total_seconds"] = time.perf_counter() - start
     return {"document": document, "log": log}

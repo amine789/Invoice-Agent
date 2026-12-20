@@ -153,3 +153,16 @@ def test_a_receipt_never_looks_for_an_iban(monkeypatch):
     model = FakeModel(RECEIPT)
     result = agent.run_agent(PAGE, model, "m")
     assert len(model.requests) == 1 and result["log"]["ocr_seconds"] == 0.0
+
+
+def test_a_clean_document_logs_one_step():
+    result = agent.run_agent(PAGE, FakeModel(RECEIPT), "m")
+    assert [s["step"] for s in result["log"]["steps"]] == ["read"]
+
+
+def test_a_problem_logs_read_ocr_and_fill():
+    model = FakeModel({**RECEIPT, "total": None}, fill={"total": "12.40"})
+    log = agent.run_agent(PAGE, model, "m")["log"]
+    assert [s["step"] for s in log["steps"]] == ["read", "ocr", "fill"]
+    assert log["steps"][2]["input_tokens"] == 100  # the fake model reports 100 per call
+    assert log["total_seconds"] >= sum(s["seconds"] for s in log["steps"])

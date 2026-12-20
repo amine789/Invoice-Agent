@@ -292,6 +292,23 @@ Each concept ends with **Test it in**: the experiment that measures it. Rule: **
 
 **Test it in.** Experiment 3 (concurrency 1, 4, 16, 64): throughput rises, then flattens; latency rises.
 
+**Prediction for Experiment 3** (written 20 Dec 2026, before the parallel run)
+
+1. **Documents that fit at once:** 215,728 tokens of KV cache (measured 13 Dec) ÷ tokens per document (18 Dec logs): SROIE about 2,700 in + 150 out = 2,850, so **75**; invoices about 3,600 + 230 = 3,830, so **56**. At 64 at once, some invoices wait.
+2. **Work per document:** 2 calculations (multiply, add) × 7 billion weights × 2,850 tokens ≈ **40 trillion**. Reading is about 95% of it, writing about 5%.
+3. **GPU speed:** RTX 4090 about 165 trillion per second on the spec sheet; assumed **80 trillion** in practice (half: a guess, to check).
+4. **Ceiling:** 80 ÷ 40 = **about 2 documents per second, 7,200 per GPU hour**.
+5. **Where it flattens:** around **16 at once**; beyond that, latency rises and throughput barely grows.
+
+| At once | Throughput | Latency per document |
+|---|---|---|
+| 1 | about 0.65 docs/s (**measured** 20 Dec, `run_one.py`, 5 SROIE receipts after a warm-up one) | 1.3–2.0 s |
+| 4 | about 1.5 docs/s | a bit higher |
+| 16 | about 2 docs/s | clearly higher |
+| 64 | about 2 docs/s | much higher (queue) |
+
+**Why one at a time is slow:** writing is memory-bound (all 6.7 GB of weights loaded per token, for one document), so the calculators wait. In a batch, one load serves every document, and the arithmetic becomes the limit.
+
 **Interview line.** "Weight reads are shared across the batch, so throughput rises with batch size. It flattens when KV-cache reads dominate, the compute roofline is reached, or the KV cache no longer fits."
 
 ## I4. KV cache and GQA
