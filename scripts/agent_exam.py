@@ -9,6 +9,9 @@ Final test on the unseen documents 100-199:  scripts/agent_exam.py sroie --test
     (saved as runs/agent_sroie_test.jsonl; run once, change nothing afterwards)
 Throughput test, 16 documents at the same time:  scripts/agent_exam.py sroie --parallel 16
     (saved as runs/agent_sroie_parallel16.jsonl)
+Smaller picture for the model (longest side in pixels, default 1600):
+    scripts/agent_exam.py sroie --parallel 16 --max-side 800
+    (saved as runs/agent_sroie_parallel16_side800.jsonl)
 """
 
 import json
@@ -41,6 +44,10 @@ parallel = 1
 if "--parallel" in sys.argv:
     parallel = int(sys.argv[sys.argv.index("--parallel") + 1])
     output = f"runs/agent_{name}_parallel{parallel}.jsonl"
+max_side = 1600
+if "--max-side" in sys.argv:
+    max_side = int(sys.argv[sys.argv.index("--max-side") + 1])
+    output = output.replace(".jsonl", f"_side{max_side}.jsonl")
 
 env = dotenv_values(".env")
 client = OpenAI(base_url=env["IA_VLM_BASE_URL"], api_key=env["IA_VLM_API_KEY"], timeout=90)
@@ -57,7 +64,7 @@ def solve(item):
     """Run the agent on one document; a failure is saved, not raised."""
     number, image, right = item
     try:
-        result = run_agent(image, client, env["IA_VLM_MODEL"])
+        result = run_agent(image, client, env["IA_VLM_MODEL"], max_side)
         saved = {
             "right": right,
             "invoice": result["document"].model_dump(),
@@ -87,6 +94,6 @@ with open(output, "w") as file:
 
 latencies = sorted(saved["log"]["total_seconds"] for saved in results if saved["log"])
 print()
-print(f"{len(items)} documents, {parallel} at a time, in {wall:.1f} s")
+print(f"{len(items)} documents, {parallel} at a time, longest side {max_side} px, in {wall:.1f} s")
 print(f"throughput: {len(items) / wall:.2f} documents per second = {len(items) / wall * 3600:.0f} per hour")
 print(f"latency: average {statistics.mean(latencies):.2f} s, p95 {latencies[int(0.95 * len(latencies)) - 1]:.2f} s")

@@ -436,6 +436,90 @@ limit), but not the exact numbers. It ignores the prefix cache and the overlap o
 decode and work outside the GPU. To be checked next: prefix cache on vs off, and how many
 of the 2,700 input tokens are shared.
 
+### Run 3: picture size (Mon 21 Dec)
+
+Question: how small can the picture get before accuracy drops, and what does that buy in
+throughput? Three sizes: longest side 1,600 px (full, used so far), 800 px (half), 400 px
+(quarter). Development documents 0–99, 16 at once.
+
+**A. Tokens, counted without a GPU**
+
+- **Prompt** (instructions + examples + schema): **1,209 tokens**, counted with Qwen's own
+  tokenizer (the earlier estimate, 4 characters per token, gave about 1,000).
+- **Image:** the model cuts the picture into 28 × 28 pixel squares, one token each
+  (each side first rounded to a multiple of 28):
+  ```
+  image tokens = (width ÷ 28) × (height ÷ 28)
+  ```
+  Halving width and height leaves a quarter of the squares.
+- **Check:** for every one of the 100 SROIE documents of Run 2,
+  `vLLM's input tokens = 1,209 + image tokens + 15` (15 = fixed chat-format tokens).
+  The rule is exact.
+
+| Size | SROIE image tokens (median) | Invoice image tokens (median) |
+|---|---|---|
+| full | 1,319 | 2,280 |
+| half | 421 | 580 |
+| quarter | 98 | 140 |
+
+Half is not exactly a quarter on SROIE: many receipts are already under 1,600 px, so
+"full" doesn't shrink them and "half" shrinks them less than 2×.
+
+**B. Throughput, calculated (B = 16)**
+
+Same roofline as Run 2, with one correction: the prompt is the same for every document, so
+the prefix cache computes it once. New prefill work per document = image tokens + 15.
+
+```
+prefill per document = 2 × 7.6 billion × (image tokens + 15) ÷ 165 trillion per second
+decode per step      = (7.2 GB + 16 × KV cache per document) ÷ 1008 GB per second
+KV cache per document = 57,344 bytes × (1,209 + image tokens + half the output)
+throughput           = 16 ÷ (16 × prefill per document + output tokens × decode per step)
+```
+
+*SROIE (150 output tokens)*
+
+| Size | Prefill per doc | Prefill for 16 | KV per doc | Decode step | Decode (150) | Throughput |
+|---|---|---|---|---|---|---|
+| full | 0.12 s | 1.97 s | 0.149 GB | 9.5 ms | 1.43 s | **4.7** |
+| half | 0.040 s | 0.64 s | 0.098 GB | 8.7 ms | 1.30 s | **8.2** |
+| quarter | 0.010 s | 0.17 s | 0.079 GB | 8.4 ms | 1.26 s | **11.2** |
+
+*Invoices (230 output tokens)*
+
+| Size | Prefill for 16 | Decode (230) | Throughput |
+|---|---|---|---|
+| full | 3.38 s | 2.40 s | **2.8** |
+| half | 0.88 s | 2.04 s | **5.5** |
+| quarter | 0.23 s | 1.95 s | **7.3** |
+
+**What it means**
+- **Throughput rises less than the image shrinks.** SROIE half: prefill 3× smaller, but
+  throughput only 1.75× higher. Decode (writing about 150 tokens) doesn't shrink, and at
+  half size it becomes the bigger part. That is **Amdahl's law**: speeding up one part
+  helps only as much as that part's share of the time.
+- **At quarter size, decode is almost everything** (1.26 of 1.43 s), so going smaller buys
+  little more.
+- **This also explains Run 2's gap.** Counting only the new tokens, full size gives 4.7
+  docs/s, close to the measured 4.39. Run 2's formula counted the shared prompt for every
+  document (2.9 docs/s), which is why its MFU came out above 100%.
+
+**Prediction to test:** SROIE at half size about **8 docs/s** (full: 4.7), invoices about
+**5.5** (full: 2.8). Unknown until measured: at which size accuracy drops.
+
+**C. Measured** (21 Dec, 16 at once, development documents 0–99)
+
+| Dataset | Size | Input tokens (median) | Throughput, calculated | Throughput, measured | p95 latency | Docs needing OCR | Accuracy (key fields) |
+|---|---|---|---|---|---|---|---|
+| SROIE | full | 2,543 | 4.7 | 2.89 | 7.89 s | 23 | total 96, date 99, company 97, address 87 |
+| SROIE | half | 1,645 | 8.2 | 4.83 | 5.02 s | 24 | total 95, date 98, company 92, address 60 |
+| SROIE | quarter | 1,322 | 11.2 | 3.06 | 7.47 s | 51 | total 62, date 51, company 43, address 4 |
+| Invoices | full | 3,504 | 2.8 | 1.95 | 10.37 s | 7 | amounts and dates 98–99, seller 94, tax ID 98, IBAN 99 |
+| Invoices | half | 1,804 | 5.5 | 1.45 | 16.44 s | 89 | amounts and dates 97–99, seller 91, tax ID 93, IBAN 99 |
+| Invoices | quarter | 1,364 | 7.3 | 1.42 | 14.57 s | 100 | total 21, net 26, date 86, seller 0, tax ID 0, IBAN 99 |
+
+Throughput in documents per second. SROIE quarter: 2 of 100 answers hit the token limit.
+
 ### Later runs
 
 - **Tue 15 Dec, baselines:** throughput and cost per document for A and B.

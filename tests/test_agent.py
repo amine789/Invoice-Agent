@@ -1,5 +1,7 @@
 """The agent loop with a fake model and fake OCR: no GPU, no OCR models."""
 
+import base64
+import io
 import json
 from types import SimpleNamespace
 
@@ -166,3 +168,12 @@ def test_a_problem_logs_read_ocr_and_fill():
     assert [s["step"] for s in log["steps"]] == ["read", "ocr", "fill"]
     assert log["steps"][2]["input_tokens"] == 100  # the fake model reports 100 per call
     assert log["total_seconds"] >= sum(s["seconds"] for s in log["steps"])
+
+
+def test_the_model_sees_a_smaller_picture_when_asked():
+    """--max-side 800: the picture sent to the model is shrunk, OCR keeps the original."""
+    model = FakeModel(RECEIPT)
+    agent.run_agent(Image.new("RGB", (1600, 800), "white"), model, "m", max_side=800)
+    url = model.requests[0]["messages"][1]["content"][0]["image_url"]["url"]
+    picture = Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1])))
+    assert picture.size == (800, 400)

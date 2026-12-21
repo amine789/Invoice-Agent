@@ -70,9 +70,10 @@ def step(name: str, seconds: float, input_tokens: int = 0, output_tokens: int = 
     return {"step": name, "seconds": seconds, "input_tokens": input_tokens, "output_tokens": output_tokens}
 
 
-def run_agent(image: Image.Image, client: OpenAI, model: str) -> dict:
+def run_agent(image: Image.Image, client: OpenAI, model: str, max_side: int = 1600) -> dict:
+    """max_side: longest side of the picture the model sees, in pixels. OCR uses the original."""
     start = time.perf_counter()  # total latency: everything a user waits for
-    url = to_data_url(cap_size(image))
+    url = to_data_url(cap_size(image, max_side))
     first = extract([url], client, model)
     document = first.document.model_copy(deep=True)
     log = {
