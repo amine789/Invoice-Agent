@@ -520,6 +520,72 @@ throughput           = 16 ÷ (16 × prefill per document + output tokens × deco
 
 Throughput in documents per second. SROIE quarter: 2 of 100 answers hit the token limit.
 
+**D. Why the gaps**
+
+1. **Every run is below the calculation.** The calculation counts only the GPU doing the
+   first call. The measured time also has OCR on the laptop's CPU plus a second call, the
+   vision encoder, the trip over the internet, and a GPU below its peak (see Run 4).
+2. **SROIE half is the only run close to the predicted gain** (1.67× vs 1.75×): OCR stays
+   at 24 documents, so the time outside the GPU stays about the same.
+3. **Smaller pictures make the model miss more, so OCR runs more.** OCR reads the
+   original picture on the CPU, so its time doesn't shrink with the picture:
+   - SROIE quarter: OCR on 51 documents instead of 23, so throughput falls back to 3.06.
+     2 answers also hit the token limit, and a batch waits for its longest answer.
+   - Invoices half and quarter: the model misses the IBAN, OCR runs on 89–100 invoices,
+     and invoices get **slower** as the picture shrinks. The bottleneck moved from the GPU
+     to the CPU.
+4. **All runs are slower than Sunday's** (SROIE full 2.89 vs 4.39, same setting): another
+   pod or a busier laptop. Not measured; compare only runs from the same day.
+
+**Lesson:** a smaller picture saves GPU time only while accuracy holds. When the model
+misses more, the fix-up work on the CPU eats the gain.
+
+### Run 4: prefix cache on vs off (Tue 22 Dec)
+
+**What the prefix cache does.** Every request starts with the same 1,209 prompt tokens
+(instructions, examples, schema). With the cache on, vLLM computes their KV once and the
+next requests point to it. With the cache off, every document computes them again. It
+changes **prefill** only: decode still reads the KV of every token (prompt included) at
+each step, cache on or off.
+
+**A. Calculated** (SROIE, full size, 16 at once)
+
+| | Tokens to prefill per doc | Prefill per doc | 16 × prefill + decode | Throughput |
+|---|---|---|---|---|
+| Cache on | 1,319 + 15 = 1,334 | 0.123 s | 1.97 + 1.43 = 3.40 s | **4.73** |
+| Cache off | 1,209 + 1,319 + 15 = 2,543 | 0.234 s | 3.75 + 1.43 = 5.18 s | **3.09** |
+
+Prefill per doc = 2 × 7.6 billion × tokens ÷ 165 trillion. The prompt is 48% of the input,
+so the prediction is **35% lower throughput with the cache off**.
+
+**B. Measured** (22 Dec, 16 at once, development documents 0–99, two pods on the same day)
+
+| | Calculated | Measured | Time for 100 docs | p95 latency |
+|---|---|---|---|---|
+| Cache on | 4.73 | 2.69 | 37.2 s | 8.34 s |
+| Cache off | 3.09 | 2.14 | 46.7 s | 11.02 s |
+| Drop with the cache off | 35% | 20% | | |
+
+Throughput in documents per second. The cache-on run needed OCR on 26 documents (the
+cache-off file was overwritten by the cache-on run, so its count is unknown).
+
+**C. Why the gaps**
+
+1. **Both are below the calculation.** The calculation counts only the GPU doing the
+   first call. The measured time also includes: OCR on the laptop's CPU plus a second call
+   (26 documents), the vision encoder (about 0.7B parameters on 4× more patches, about 4 s
+   per 100 documents, not in the formula), the trip over the internet, and a GPU below its
+   165 TFLOPS peak. How much each costs is not measured.
+2. **20% instead of 35%: count seconds, not percentages.**
+   - Measured extra time with the cache off: 46.7 − 37.2 = **9.5 s**
+   - Calculated extra: 100 × 2 × 7.6 billion × 1,209 ÷ 165 trillion = **11.1 s**
+   - The cache saves about the seconds predicted. The percentage is smaller because the
+     total is bigger than calculated: 9.5 s out of 46.7 s, not out of 32 s.
+   - **Amdahl's law** again: the cache speeds up only prompt prefill; the other parts stay.
+
+**Lesson:** the prefix cache works as predicted in seconds. With a shared prompt of 1,209
+tokens, it saves about 0.1 s of GPU time per document.
+
 ### Later runs
 
 - **Tue 15 Dec, baselines:** throughput and cost per document for A and B.

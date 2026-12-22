@@ -1,6 +1,7 @@
 """Start, check and shut down the rented GPU that runs vLLM.
 
     .venv/bin/python scripts/gpu.py start     rent the GPU (asks first, costs money)
+    .venv/bin/python scripts/gpu.py start --no-prefix-cache   the same, with vLLM's prefix cache off
     .venv/bin/python scripts/gpu.py status    is it running, is the model ready?
     .venv/bin/python scripts/gpu.py stop      delete it, so it costs nothing
 
@@ -76,13 +77,17 @@ def price_text() -> str:
         return f"current price unknown, last known: {LAST_KNOWN_PRICE}"
 
 
-def start() -> None:
+def start(no_prefix_cache: bool = False) -> None:
     if our_pods():
         sys.exit("The GPU is already rented. Use `status` or `stop`.")
+    settings = dict(SETTINGS)
+    if no_prefix_cache:
+        settings["cmd"] = SETTINGS["cmd"] + ["--no-enable-prefix-caching"]
     print(f"{SETTINGS['gpu']['id']}, {SETTINGS['image']}: {price_text()}")
+    print("vLLM options: " + " ".join(settings["cmd"][1:]))
     if input("Rent it now? Type yes: ").strip().lower() != "yes":
         sys.exit("Nothing was started.")
-    pod = runpod("POST", "/pods", SETTINGS)
+    pod = runpod("POST", "/pods", settings)
     print(f"Started {pod['id']} for ${pod['cost']} per hour. It costs money until you run `stop`.")
     line = f"IA_VLM_BASE_URL={server_url(pod)}"
     ENV.write_text(re.sub(r"^IA_VLM_BASE_URL=.*$", line, ENV.read_text(), flags=re.MULTILINE))
@@ -115,6 +120,9 @@ def stop() -> None:
 COMMANDS = {"start": start, "status": status, "stop": stop}
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or sys.argv[1] not in COMMANDS:
+    if sys.argv[1:] == ["start", "--no-prefix-cache"]:
+        start(no_prefix_cache=True)
+    elif len(sys.argv) == 2 and sys.argv[1] in COMMANDS:
+        COMMANDS[sys.argv[1]]()
+    else:
         sys.exit(__doc__)
-    COMMANDS[sys.argv[1]]()
