@@ -1,6 +1,7 @@
 import os
 import secrets
 import tempfile
+import threading
 from pathlib import Path
 
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
@@ -22,6 +23,15 @@ client = OpenAI(
 )
 
 app = FastAPI(title="InvoiceAgent", version="0.1.0")
+
+# Load shedding: at most this many /extract requests in progress; the next one gets 503 at
+# once instead of waiting in memory. Without it, the container died in the load test at
+# 6 requests/s (23 Dec), most likely out of memory (Docker had 8.3 GB; not proven). A guess
+# from measured numbers, not measured:
+# about 16 are in progress at the GPU's limit (3.2 docs/s x ~5 s, Little's law), and 2 x 16
+# leaves room for slow documents and uneven arrivals while keeping the wait near 10 s.
+MAX_IN_PROGRESS = 32
+in_progress = threading.BoundedSemaphore(MAX_IN_PROGRESS)
 
 
 @app.get("/health")
@@ -45,7 +55,18 @@ def extract(file: UploadFile = File(...), x_api_key: str = Header(default="")) -
     if not secrets.compare_digest(x_api_key.encode(), SERVICE_KEY.encode()):
         raise HTTPException(401, "missing or wrong X-API-Key")
 
-    # 2. The file to a picture. load_pages opens files by path and checks the type,
+    # 2. Room for one more? If not, 503 at once: no memory used, no waiting.
+    if not in_progress.acquire(blocking=False):
+        raise HTTPException(503, "busy: too many documents in progress, try again later")
+    try:
+        return process(file)
+    finally:
+        in_progress.release()  # always, also after an error
+
+
+def process(file: UploadFile) -> dict:
+    """The work behind /extract: the file to a picture, then the agent."""
+    # 1. The file to a picture. load_pages opens files by path and checks the type,
     #    so the upload is saved for a moment in a folder that is deleted right after.
     name = file.filename or "upload"
     with tempfile.TemporaryDirectory() as folder:
@@ -57,7 +78,7 @@ def extract(file: UploadFile = File(...), x_api_key: str = Header(default="")) -
             reason = str(error).split(": ", 1)[-1]  # drop the temporary path from the message
             raise HTTPException(400, f"{name}: {reason}") from None
 
-    # 3. The agent. APITimeoutError first: it is a kind of APIConnectionError.
+    # 2. The agent. APITimeoutError first: it is a kind of APIConnectionError.
     try:
         result = run_agent(image, client, MODEL)
     except APITimeoutError:

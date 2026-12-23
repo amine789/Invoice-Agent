@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import threading
 from types import SimpleNamespace
 
 import httpx2  # the OpenAI library builds its errors with httpx2 requests
@@ -153,3 +154,28 @@ def test_health_503_when_the_model_is_down(service, monkeypatch):
 def test_the_service_never_retries():
     assert REAL_CLIENT.max_retries == 0
     assert REAL_CLIENT.timeout == 90
+
+
+def test_a_full_service_answers_503_at_once_without_calling_the_model(service, monkeypatch):
+    monkeypatch.setattr(api, "in_progress", threading.BoundedSemaphore(1))
+    api.in_progress.acquire()  # one request already in progress: no room left
+    monkeypatch.setattr(api, "client", FakeModel(error=AssertionError("the model must not be called")))
+    reply = send(service, "r.png", png())
+    assert reply.status_code == 503 and reply.json()["detail"].startswith("busy")
+
+
+def test_the_room_is_given_back_after_each_request_even_after_an_error(service, monkeypatch):
+    monkeypatch.setattr(api, "in_progress", threading.BoundedSemaphore(1))
+    assert send(service, "bad.png", b"not a picture").status_code == 400  # an error
+    assert send(service, "r.png", png()).status_code == 200  # room again
+    assert send(service, "r.png", png()).status_code == 200
+
+
+def test_health_is_never_refused_when_full(service, monkeypatch):
+    monkeypatch.setattr(api, "in_progress", threading.BoundedSemaphore(1))
+    api.in_progress.acquire()
+    assert service.get("/health").status_code == 200
+
+
+def test_the_limit_is_32():
+    assert api.MAX_IN_PROGRESS == 32

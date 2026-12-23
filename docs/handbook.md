@@ -584,7 +584,7 @@ Two steps:
 | `400` | not a picture or PDF, or a broken file | the caller's file |
 | `401` | missing or wrong `X-API-Key` | the caller's key |
 | `502` | the model answered, but the answer is unusable (cut off, not valid JSON) | the model |
-| `503` | the model is not reachable | the network or the GPU is down |
+| `503` | the model is not reachable, or 32 documents are already in progress ("busy") | the network or the GPU is down, or too much load: retry later |
 | `504` | the model took longer than 90 s | the model is too slow |
 
 `502` was added while building: it's the standard code for "the server behind me gave a bad answer".
@@ -600,6 +600,47 @@ Two steps:
 - `/health` also asks vLLM for its model list, and answers `503` if the model doesn't reply (a readiness check, not only liveness).
 - `/extract` is a plain `def`: FastAPI runs each request in its own thread, so many requests wait for the model at the same time and vLLM batches them (Run 2).
 - A PDF uses page 1 only for now: `run_agent` takes one picture.
+
+**Load shedding: at most 32 documents in progress (added 23 Dec, after the load test).**
+
+*What happened.* The load test sent requests at fixed rates through the Docker service:
+
+| Rate sent | Throughput | Average wait | p95 | Errors |
+|---|---|---|---|---|
+| 4/s | 3.57/s | 4.9 s | 12.4 s | none |
+| 5/s | 3.21/s | 26.9 s | 49.8 s | none |
+| 6/s | 3.14/s | 8.6 s | 22.0 s | 172 of 360 got no answer |
+| 8/s | 0 | – | – | all 480 got no answer |
+
+*Why it crashed (most likely; the container's log ended without an error, the pattern of a program killed for memory, not proven).*
+
+1. The GPU finishes about 3.2 documents per second: its ceiling.
+2. At 5–6 per second, more arrived than left, so the number waiting kept growing (at 5/s about 135: 5/s × 27 s, Little's law).
+3. The service accepted all of them, and each waiting request holds memory: the upload, the decoded picture (a big receipt is 10–30 MB as pixels), OCR's work for some.
+4. Past the 8.3 GB Docker had on the laptop, the system killed the container. Then every request failed.
+
+*Analogy.* A restaurant with one cook who makes 3 meals a minute. If 6 customers come in every minute and the door never closes, the room fills until the building is closed and nobody eats. A host at the door saying "full, come back in 5 minutes" turns some away, but the kitchen keeps serving.
+
+*What the limit does.* A counter in `api.py` (`MAX_IN_PROGRESS = 32`, a `threading.BoundedSemaphore`):
+- at most 32 `/extract` requests in progress;
+- request 33 gets `503 "busy: too many documents in progress, try again later"` at once: no memory used, no waiting;
+- the key is checked first, so callers without a key never take a place;
+- the place is always given back, also after an error (`try` / `finally`);
+- `/health` is never refused.
+
+Without the limit, at 6/s: everything crashed, 0 answers per second. With it: the GPU's maximum (about 3.2/s), plus fast 503s for the rest.
+
+*Why 32* (a guess from measured numbers, not measured):
+- **Lower bound, about 16:** at the limit, in progress = 3.2/s × about 5 s ≈ 16 (Little's law), the same 16 where Run 2 flattened. Fewer, and the GPU sometimes waits for work.
+- **Above 16, extra requests only wait:** with 32 in progress the wait is about 32 ÷ 3.2 = 10 s, with 64 about 20 s.
+- **2 × 16** leaves room for slow documents (OCR plus a second call) and uneven arrivals, keeps the wait near 10 s, and stays far below what crashed (about 135) and FastAPI's 40 threads.
+- **To check:** the load test again at 6/s and 8/s. Expected: about 3.2/s, p95 near 10 s, fast 503s, no crash.
+
+*Why not uvicorn's `--limit-concurrency`.* Tested on a small slow app: it counts open connections, not requests being worked on. With a limit of 10 and 20 requests arriving together, only 2 got through: the refused requests still count while their connections are open.
+
+**Interview question: "What happens when more requests arrive than the GPU can handle?"**
+
+**Answer.** "Without protection, the queue grows until memory runs out: my load test killed the container at 6 requests per second, when the GPU's ceiling was about 3.2. So the service sheds load: at most 32 in progress, sized with Little's law from the measured ceiling, and the rest get an immediate 503 they can retry. Throughput stays at the GPU's maximum and the wait stays bounded."
 
 **Interview question: "What happens when the model is down or slow?"**
 
