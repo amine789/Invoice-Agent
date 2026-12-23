@@ -1,0 +1,26 @@
+# Never sent to Docker when building. The image needs only pyproject.toml, README.md and src/.
+
+# Keys
+.env
+.env.*
+
+# Licensed documents and results
+data/
+runs/
+
+# Private files
+LOG.md
+InvoiceAgent_Project_Plan_and_2027_Roadmap.pdf
+
+# Big, and not needed in the image
+.venv/
+.git/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/
+
+# Not needed to run the service
+tests/
+docs/
+scripts/
+specs/

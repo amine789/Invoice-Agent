@@ -860,6 +860,81 @@ curl -H "X-API-Key: $IA_SERVICE_API_KEY" -F "file=@data/test_invoice.pdf" localh
 .venv/bin/python scripts/gpu.py stop
 ```
 
+## Dockerfile (the service in a container)
+
+**What it is.** A recipe for an image: the service plus OCR, ready to run on any machine with Docker. The model is not inside: it stays on the GPU pod, and the service reaches it over the internet. No keys are inside: they are passed only when the container starts.
+
+```
+FROM python:3.11-slim
+WORKDIR /app
+COPY pyproject.toml README.md ./
+COPY src/ src/
+RUN pip install --no-cache-dir ".[serve,ocr]"
+RUN python -c "from rapidocr import RapidOCR; RapidOCR()"
+RUN useradd app
+USER app
+CMD ["uvicorn", "invoice_agent.api:app", "--host", "0.0.0.0", "--port", "8000"]
+```
+
+| Line | What it does |
+|---|---|
+| `FROM python:3.11-slim` | starts from the official Python 3.11 image, small version |
+| `WORKDIR /app` | the folder inside the image where the next lines work |
+| `COPY pyproject.toml README.md ./` | the list of libraries, and the README that `pyproject.toml` names |
+| `COPY src/ src/` | the code |
+| `RUN pip install ...` | the main libraries + `serve` (FastAPI, uvicorn) + `ocr`; `--no-cache-dir` keeps the image smaller. No vLLM, PyTorch or CUDA. |
+| `RUN python -c "...RapidOCR()"` | starts OCR once while building: if a system library is missing, the build fails on the laptop, not the first flagged document in production ("fail early") |
+| `RUN useradd app` / `USER app` | the service runs as a normal user, not root: less damage if someone takes control of it. After the installs, which need root. |
+| `CMD [...]` | starts the service. A list, so stop signals reach uvicorn. `--host 0.0.0.0` accepts connections from outside the container (`localhost` inside a container means only the container itself). |
+
+**`.dockerignore`.** Docker sends the whole project folder to its engine before building (the "build context"). `.dockerignore` keeps out `.env`, `data/`, `runs/`, `LOG.md`, the private PDF, `.venv/`, `.git/`, tests, docs and scripts.
+
+**Run it, in 5 steps.**
+
+**1. Build the image** (once, and after every code change):
+```
+docker build -t invoice-agent .
+docker images invoice-agent
+```
+- `-t invoice-agent`: the image's name ("t" for tag).
+- `.`: the project folder is the build context.
+- The second command shows the image and its size (1.2 GB, 23 Dec).
+
+**2. Start the GPU first**, and wait for "The model is ready":
+```
+.venv/bin/python scripts/gpu.py start
+.venv/bin/python scripts/gpu.py status
+```
+`gpu.py start` writes the new pod's address into `.env`, and the container reads `.env` only when it starts. Started before the GPU, it keeps the old address and answers `503`: stop it and start it again.
+
+**3. Start the container** (it keeps running):
+```
+docker run --rm -p 8001:8000 --env-file <(grep -E '^(IA_SERVICE_API_KEY|IA_VLM_)' .env) invoice-agent
+```
+- `--rm`: delete the container when it stops.
+- `-p 8001:8000`: the laptop's port 8001 leads to the container's port 8000.
+- `--env-file <(grep ...)`: only the 4 settings the service needs (`IA_SERVICE_API_KEY` and the `IA_VLM_...` lines), not `RUNPOD_API_KEY`, which can rent and delete GPUs. Rule: **least privilege**, give a program only the keys it needs.
+- `invoice-agent`: the image to run.
+- Stop it with Ctrl+C.
+
+**4. Call it** (second terminal): the same curl commands as for `api.py`, on `localhost:8001`.
+```
+export $(grep IA_SERVICE_API_KEY .env)
+curl localhost:8001/health
+curl -H "X-API-Key: $IA_SERVICE_API_KEY" -F "file=@data/receipt_74.jpg" localhost:8001/extract
+curl -H "X-API-Key: $IA_SERVICE_API_KEY" -F "file=@data/test_invoice.pdf" localhost:8001/extract
+```
+Tried 23 Dec: the same answers as without Docker. The invoice ran read → OCR → fill, so OCR works inside the slim image.
+
+**5. Stop the GPU:**
+```
+.venv/bin/python scripts/gpu.py stop
+```
+
+**Interview question: "How do you handle secrets in the container?"**
+
+**Answer.** "None are baked into the image: `.dockerignore` keeps `.env` out of the build, and the keys are passed as environment variables when the container starts, only the ones the service needs. In production they would come from a Kubernetes Secret; the code reads environment variables, so nothing changes."
+
 # Part 6: vLLM
 
 ## V1. What vLLM does
