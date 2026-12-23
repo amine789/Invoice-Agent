@@ -23,6 +23,11 @@ data = [
     "docile-benchmark>=0.3", # official DocILE loader + evaluation
 ]
 ocr = ["rapidocr>=3.10", "onnxruntime>=1.32"]  # runs on the CPU
+serve = [
+    "fastapi>=0.168",         # the web service
+    "uvicorn>=0.58",          # the server program that runs it
+    "python-multipart>=0.0.37", # reads uploaded files
+]
 dev = ["pytest>=8.2", "ruff>=0.5"]
 
 [project.scripts]

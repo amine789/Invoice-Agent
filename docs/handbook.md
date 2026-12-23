@@ -573,6 +573,38 @@ Two steps:
 
 **Answer.** "I started with the simplest loop that works: checks decide, OCR reads, the model fills only what's flagged. I considered ReAct, but the checks already decide the next step, the loop runs on 4% of documents, and the remaining errors are label noise. A model picking tools would add cost and unpredictability without a measurable gain. I'd use ReAct when the order of steps really depends on the input."
 
+## ADR-010: The API: error codes and no retries
+
+**Decision.** `src/invoice_agent/api.py` (FastAPI) answers each failure with its own code, and does not retry calls to the model. Decided 23 Dec 2026.
+
+**Error codes.** Each code tells the caller whose problem it is:
+
+| Code | When | Whose problem |
+|---|---|---|
+| `400` | not a picture or PDF, or a broken file | the caller's file |
+| `401` | missing or wrong `X-API-Key` | the caller's key |
+| `502` | the model answered, but the answer is unusable (cut off, not valid JSON) | the model |
+| `503` | the model is not reachable | the network or the GPU is down |
+| `504` | the model took longer than 90 s | the model is too slow |
+
+`502` was added while building: it's the standard code for "the server behind me gave a bad answer".
+
+**No retries (`max_retries=0`).** The OpenAI client retries twice by default.
+
+1. **Retry at one layer only.** If the service retries 2 times and the caller also retries 2 times, one failure becomes 3 × 3 = 9 calls to the model. Under load this piles up and makes a slow GPU slower (a "retry storm").
+2. **The caller decides.** The caller, or a gateway in front, knows whether a retry is worth it.
+3. **A known worst case.** A caller waits at most 90 s, not up to about 270 s (3 tries × 90 s). 90 s is far above the measured p95 (11 s at 16 at once).
+
+**Other API choices (same day).**
+- The key goes in a header (`X-API-Key`), read from an environment variable (ADR-003): `.env` on the laptop, a Kubernetes Secret in production. It is checked before any work, with `secrets.compare_digest`.
+- `/health` also asks vLLM for its model list, and answers `503` if the model doesn't reply (a readiness check, not only liveness).
+- `/extract` is a plain `def`: FastAPI runs each request in its own thread, so many requests wait for the model at the same time and vLLM batches them (Run 2).
+- A PDF uses page 1 only for now: `run_agent` takes one picture.
+
+**Interview question: "What happens when the model is down or slow?"**
+
+**Answer.** "Each failure gets its own code: 503 if the model is unreachable, 504 after 90 seconds, 502 if it answers with something unusable, so the caller knows whether to fix the input or retry later. The service itself never retries: retrying at several layers multiplies the load exactly when the GPU is struggling, so the caller or the gateway decides."
+
 # Part 5: Files
 
 ## ingest.py (ingestion)
@@ -770,6 +802,63 @@ OCR finds and proves; the model understands.
 
 - **"How much did it help?"** Not measured yet. The OCR test and the comparison with one call will give the number; until then this is an idea, not a result.
 - **"Why not OCR alone?"** On one receipt OCR reads 60.31, 60.30 and 70.30 and can't tell which one is the total. The model understands, OCR proves. There, cash - change decides: 70.30 - 10.00 = 60.30.
+
+## api.py (the web service)
+
+**What it is.** A small web server around the agent. Another program sends a picture or PDF, and gets the fields back as JSON. Decisions: ADR-010.
+
+```
+caller --(service key)--> api.py on the laptop --(model key)--> vLLM on the GPU
+```
+
+**Try it for real, in 5 steps.**
+
+**1. Make the service key** (once):
+```
+python3 -c "import secrets; print('IA_SERVICE_API_KEY=' + secrets.token_urlsafe(32))" >> .env
+```
+- `secrets.token_urlsafe(32)`: 32 random bytes written as text, safe to put in a header.
+- `print('IA_SERVICE_API_KEY=' + ...)`: makes the line `IA_SERVICE_API_KEY=...`.
+- `>> .env`: adds that line at the end of `.env` (one `>` would erase the file).
+- The key never appears on screen, and `.env` is git-ignored.
+
+**2. Start the GPU** (costs money until `stop`):
+```
+.venv/bin/python scripts/gpu.py start
+.venv/bin/python scripts/gpu.py status
+```
+Repeat `status` until it says "The model is ready."
+
+**3. Start the service** (in its own terminal; it keeps running):
+```
+.venv/bin/uvicorn invoice_agent.api:app --env-file .env --port 8001
+```
+- `uvicorn`: the server program that runs a FastAPI app.
+- `invoice_agent.api:app`: the file (`invoice_agent/api.py`), then the object in it (`app`).
+- `--env-file .env`: loads the keys and the model address from `.env` as environment variables.
+- `--port 8001`: the "door number" on the laptop. The address becomes `localhost:8001`.
+- Stop it with Ctrl+C.
+
+**4. Call it** (from a second terminal):
+```
+export $(grep IA_SERVICE_API_KEY .env)
+curl localhost:8001/health
+curl -H "X-API-Key: $IA_SERVICE_API_KEY" -F "file=@data/receipt_74.jpg" localhost:8001/extract
+curl -H "X-API-Key: $IA_SERVICE_API_KEY" -F "file=@data/test_invoice.pdf" localhost:8001/extract
+```
+- `grep IA_SERVICE_API_KEY .env`: finds the key's line in `.env`.
+- `export $(...)`: makes it a variable in this terminal, so `$IA_SERVICE_API_KEY` means the key without typing or showing it.
+- `curl`: sends an HTTP request from the terminal.
+- `curl localhost:8001/health`: a GET request to `/health`. Expected: `{"status":"ok","model":...}`, or `503` if the model isn't ready.
+- `-H "X-API-Key: ..."`: adds the header with the key.
+- `-F "file=@data/receipt_74.jpg"`: attaches the file as an upload named `file`. The `@` means "the file at this path", not the text.
+- Using `-F` makes curl send a `POST`, so the request goes to `POST /extract`.
+- Expected: JSON with `document`, `review`, `still_wrong`, `steps` and `total_seconds`.
+
+**5. Stop the GPU:**
+```
+.venv/bin/python scripts/gpu.py stop
+```
 
 # Part 6: vLLM
 
