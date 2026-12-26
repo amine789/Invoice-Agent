@@ -5,9 +5,7 @@ from invoice_agent.schema import Document
 
 REQUIRED_FIELDS = {
     "invoice": ["vendor.name", "invoice_number", "issue_date", "total"],
-    
     "receipt": ["vendor.name", "total"],  # many receipts print no date (CORD)
-   
 }
 
 
@@ -24,18 +22,6 @@ def missing_fields(document: Document) -> list[str]:
         if value is None or value.strip() == "":
             missing.append(field)
     return missing
-
-
-def empty_fields(document: Document) -> list[str]:
-    empty = []
-    for name, value in document.model_dump().items():
-        if name in ("vendor", "customer"):
-            for part, text in value.items():
-                if not text:
-                    empty.append(f"{name}.{part}")
-        elif not value:
-            empty.append(name)
-    return empty
 
 
 def valid_iban(iban: str) -> bool:
