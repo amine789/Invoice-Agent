@@ -375,6 +375,38 @@ without GQA (28 KV heads): 7x bigger      ~ 3.2 GB
 
 **Interview line.** "I put the fixed instructions before the images so every request shares a prefix."
 
+## I8. Speculative decoding
+
+**Definition.** A way to make decode faster without changing the answer: a cheap "draft" guesses the next few tokens, and the big model checks them all in one pass.
+
+**The problem it solves.** Decode writes 1 token per step, and each step reads all ~7 GB of weights. The GPU spends most of its time moving weights, not computing (memory-bound, I1).
+
+**How it works.**
+1. **Guess:** the draft proposes the next k tokens, for example 4.
+2. **Check:** the big model checks all k in **one pass**, like a small prefill, so the weights are read once instead of k times.
+3. **Keep:** the guesses it agrees with are kept, up to the first wrong one, where it puts its own token.
+
+**Example (our JSON answer).** The draft guesses `"total": "12`. The big model agrees with the first 3 tokens and not the 4th: 3 accepted + 1 corrected = 4 tokens in one pass instead of 4 passes.
+
+**Why the answer doesn't change.** The big model checks every token, so the output is exactly what it would have written alone, just in fewer passes.
+
+**Where the guesses come from** (all supported by vLLM):
+- a **small model** of the same family (for example a 0.5B Qwen);
+- **n-gram:** copy text that already appeared in the prompt;
+- **EAGLE / Medusa:** small extra heads trained on the big model.
+
+**When it helps.**
+
+| Situation | Effect | Why |
+|---|---|---|
+| Small batches (memory-bound) | helps a lot | spare compute for the checking |
+| Big batches (compute-bound) | helps less, can slow down | no spare compute left: our case at 16 at once (Run 2) |
+| Predictable output | high acceptance | our JSON is a good fit: keys, quotes, braces are easy to guess |
+
+**Not measured in this project.** We run at 16 at once, near compute-bound, where the gain would be small.
+
+**Interview line.** "Decode is memory-bound, so speculative decoding trades spare compute for fewer weight reads: a cheap draft proposes k tokens, the big model verifies them in one pass, and the output is unchanged. It pays off at low batch sizes and predictable outputs, and much less once you're compute-bound."
+
 # Part 4: Decisions
 
 ## ADR-001: Python 3.11
@@ -635,6 +667,22 @@ Without the limit, at 6/s: everything crashed, 0 answers per second. With it: th
 - **Above 16, extra requests only wait:** with 32 in progress the wait is about 32 ÷ 3.2 = 10 s, with 64 about 20 s.
 - **2 × 16** leaves room for slow documents (OCR plus a second call) and uneven arrivals, keeps the wait near 10 s, and stays far below what crashed (about 135) and FastAPI's 40 threads.
 - **To check:** the load test again at 6/s and 8/s. Expected: about 3.2/s, p95 near 10 s, fast 503s, no crash.
+
+*Checked (23–24 Dec), with the counter.*
+
+| Pod | Rate sent | Throughput | Average | p95 | 503s |
+|---|---|---|---|---|---|
+| A (EU-RO-1) | 6/s | 1.36/s | 19.0 s | 63.6 s | 235 of 360 |
+| A (EU-RO-1) | 8/s | 1.35/s | 24.5 s | 73.6 s | 349 of 480 |
+| B (control) | 3/s | 2.82/s | 4.1 s | 9.4 s | 0 of 180 |
+| B (control) | 6/s | 4.00/s | 6.8 s | 19.3 s | 87 of 360 |
+
+*Conclusion.*
+1. **No crash:** at 6/s and 8/s the service stayed up, and every error was a fast 503 from the counter. Memory after the run: 4.65 of 7.75 GB, with at most 32 in progress, so about 135 would not have fit (supports the memory explanation).
+2. **Below the limit, the counter costs nothing:** pod B at 3/s, all 180 requests answered.
+3. **Above the limit, throughput stays at the pod's maximum:** pod B at 6/s finished 4.00/s and refused the rest.
+4. **Pods differ a lot:** the same 6/s test gave 1.36/s on pod A and 4.00/s on pod B. Pod A's low number was the machine, not the counter. Compare only runs on the same pod.
+5. **Against the "why 32" prediction:** average wait 6.8 s, within Little's law's 32 ÷ 4.0 = 8 s. p95 19 s, not the expected ~10 s: the slowest 5% (OCR plus a second call) wait longer than the average suggests.
 
 *Why not uvicorn's `--limit-concurrency`.* Tested on a small slow app: it counts open connections, not requests being worked on. With a limit of 10 and 20 requests arriving together, only 2 got through: the refused requests still count while their connections are open.
 
