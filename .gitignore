@@ -17,3 +17,7 @@ LOG.md
 
 .DS_Store
 .claude/
+
+# Private: code review questions and answers (interview prep)
+docs/review_questions.md
+docs/review_questions.pdf

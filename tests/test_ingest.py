@@ -174,3 +174,38 @@ def test_in_14_transparent_image_gets_white_background(tmp_path):
     pages = load_pages(str(path))
     assert [p.mode for p in pages] == ["RGB"]
     assert pages[0].getextrema() == ((255, 255),) * 3
+
+
+def test_in_15_huge_picture_is_refused_with_a_clear_error(tmp_path, monkeypatch):
+    # Pillow refuses pictures over 2 x MAX_IMAGE_PIXELS. Lowering the limit to 100
+    # lets a 30x30 picture (900 pixels) stand in for a real ~179-million-pixel one.
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+    path = tmp_path / "huge.png"
+    Image.new("RGB", (30, 30), "white").save(path)
+    with pytest.raises(ValueError, match="can't open the image"):
+        load_pages(str(path))
+
+
+def test_in_16_files_are_closed_after_reading(tmp_path):
+    picture = tmp_path / "page.png"
+    Image.new("RGB", (100, 100), "white").save(picture)
+    pdf = make_pdf(tmp_path / "doc.pdf")
+    opened = []
+    real_image_open, real_pdf_open = Image.open, pymupdf.open
+
+    def spy_image(*args, **kwargs):
+        opened.append(real_image_open(*args, **kwargs))
+        return opened[-1]
+
+    def spy_pdf(*args, **kwargs):
+        opened.append(real_pdf_open(*args, **kwargs))
+        return opened[-1]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Image, "open", spy_image)
+        patch.setattr(pymupdf, "open", spy_pdf)
+        load_pages(str(picture))
+        load_pages(pdf)
+    image_file, pdf_file = opened
+    assert image_file.fp is None  # Pillow drops its file once closed
+    assert pdf_file.is_closed

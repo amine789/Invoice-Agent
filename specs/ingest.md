@@ -1,7 +1,7 @@
 # Ingest: spec
 
 Roadmap row 3: a document becomes page pictures the model can read.
-**Status:** all 14 criteria met and tested, 2026-12-12. Known gap: choice 3.
+**Status:** all 16 criteria met and tested (IN-15, IN-16 added 2026-12-26 after the code review). Known gap: choice 3.
 
 ## Goal
 
@@ -157,6 +157,19 @@ Each criterion gets a test with its number in the name: `test_in_1_...`.
 - **Given** a fully transparent 100×100 px, 150 DPI PNG. **When** `load_pages(path)` runs.
 - **Then** it returns 1 RGB picture in which every pixel is white.
 - **Why:** a black background would hide black text.
+
+**IN-15: a huge picture is refused with a clear error.**
+- **Given** a picture over Pillow's limit (2 × `MAX_IMAGE_PIXELS`, about 179 million
+  pixels; the test lowers the limit so a 30×30 picture stands in).
+- **When** `load_pages(path)` runs. **Then** it raises `ValueError`.
+- **Why:** Pillow's `DecompressionBombError` is not an `OSError`; uncaught, the
+  service answered 500 instead of 400. The file itself can be tiny.
+
+**IN-16: files are closed after reading.**
+- **Given** a PNG and a 1-page PDF. **When** `load_pages` runs on each.
+- **Then** both files are closed afterwards.
+- **Why:** a long-running service shouldn't rely on Python to close files later;
+  the operating system limits how many can be open at once.
 
 ## Out of scope
 

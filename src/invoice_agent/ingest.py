@@ -7,9 +7,13 @@ from PIL import Image, ImageOps
 
 
 def load_image(path: str) -> Image.Image:
+    # "with" closes the file when the block ends, even after an error.
+    # DecompressionBombError: Pillow refuses pictures over ~179 million pixels
+    # (to protect memory); it is not an OSError, so it is listed on its own.
     try:
-        image = ImageOps.exif_transpose(Image.open(path)).convert("RGBA")
-    except OSError as error:
+        with Image.open(path) as raw:
+            image = ImageOps.exif_transpose(raw).convert("RGBA")
+    except (OSError, Image.DecompressionBombError) as error:
         raise ValueError(f"{path}: can't open the image") from error
     picture = Image.new("RGB", image.size, "white")
     picture.paste(image, mask=image)
@@ -29,15 +33,16 @@ def load_pages(path: str, max_pages: int = 4, dpi: int = 150) -> list[Image.Imag
         doc = pymupdf.open(path)
     except RuntimeError as error:
         raise ValueError(f"{path}: can't open the file") from error
-    if doc.needs_pass:
-        raise ValueError(f"{path}: the file is password-protected")
-    if len(doc) < 1:
-        raise ValueError(f"{path}: the document has no pages")
-    images = []
-    for i in range(min(len(doc), max_pages)):
-        page = doc[i]
-        pix = page.get_pixmap(dpi=dpi)
-        images.append(Image.frombytes("RGB", (pix.width, pix.height), pix.samples))
+    with doc:  # closes the PDF when the block ends, even after an error
+        if doc.needs_pass:
+            raise ValueError(f"{path}: the file is password-protected")
+        if len(doc) < 1:
+            raise ValueError(f"{path}: the document has no pages")
+        images = []
+        for i in range(min(len(doc), max_pages)):
+            page = doc[i]
+            pix = page.get_pixmap(dpi=dpi)
+            images.append(Image.frombytes("RGB", (pix.width, pix.height), pix.samples))
 
     return images
 
