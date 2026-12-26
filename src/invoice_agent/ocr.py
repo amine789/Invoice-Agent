@@ -12,8 +12,6 @@ from PIL import Image
 from rapidocr import RapidOCR
 
 from invoice_agent.checks import valid_iban
-from invoice_agent.eval.metrics import parse_day
-from invoice_agent.normalize import parse_amount
 
 
 @dataclass
@@ -58,31 +56,6 @@ def page_lines(words: list[Word]) -> list[str]:
         else:
             lines.append([word])
     return ["  ".join(w.text for w in sorted(line, key=lambda w: w.left)) for line in lines]
-
-
-def amounts_in(words: list[Word]) -> list[float]:
-    """Every amount printed on the page. "9.20 21.60" holds two, "1 054,10" only one."""
-    found = []
-    for word in words:
-        parts = re.findall(r"\d[\d.,]*", word.text)
-        parts += re.findall(r"\d{1,3}(?: \d{3})+(?:[.,]\d{2})?", word.text)
-        for part in parts:
-            amount = parse_amount(part.rstrip(".,"))
-            if amount is not None and amount not in found:
-                found.append(amount)
-    return found
-
-
-def dates_in(words: list[Word]) -> list[str]:
-    """Every text that holds a date, also "Date :11/04/18" and "20180428/191204"."""
-    found = []
-    for word in words:
-        parts = re.findall(r"\d{1,4}[-/.]\d{1,2}[-/.]\d{2,4}|\d{8}", word.text)
-        pieces = word.text.replace(":", " ").split()
-        parts += [" ".join(pieces[start:]) for start in range(len(pieces))]
-        if any(parse_day(part) is not None for part in parts):
-            found.append(word.text)
-    return found
 
 
 # Two letters, two check digits, then 11 to 30 letters or digits: GB80ESDN56327720432862.
