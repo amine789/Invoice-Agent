@@ -72,7 +72,7 @@ def test_vl_3_request_carries_schema_and_settings():
     assert json.loads(system_text.removeprefix(INSTRUCTIONS + EXAMPLES + ANSWER_FORMAT)) == schema
     assert request["model"] == MODEL
     assert request["temperature"] == 0
-    assert request["max_tokens"] == 2048
+    assert request["max_tokens"] == 512
 
 
 def test_vl_4_missing_value_stays_none():

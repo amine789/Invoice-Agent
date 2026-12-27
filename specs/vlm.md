@@ -43,7 +43,7 @@ Code: `src/invoice_agent/vlm.py`. Tests: `tests/test_vlm.py`.
 | `model` | `Qwen/Qwen2.5-VL-7B-Instruct-AWQ` | fits a 24 GB GPU with room for the KV cache |
 | `temperature` | 0 | always the most likely token, so runs are comparable |
 | timeout | 90 s, set on the client by the caller | Runpod cuts off requests after 100 s; provisional, see `docs/proofs.md` P6 |
-| `max_tokens` | 2048, provisional | fits about 28 line items (measured with the tokenizer); the final value comes from counting line items in DocILE |
+| `max_tokens` | 512 | the longest of 1,998 measured first replies was 264 tokens (26 Dec); 512 is about twice that, the margin is a guess. The old 2048 was for line items, which the schema no longer has |
 
 ## Instructions to the model
 

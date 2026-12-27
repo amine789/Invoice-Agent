@@ -1054,8 +1054,8 @@ Tried 23 Dec: the same answers as without Docker. The invoice ran read â†’ OCR â
 ```
 16,384 tokens
 |-- up to 4 pages            max. 12,996  (4 x 3,249 for the largest picture)
-|-- the answer (max_tokens)        2,048
-|-- instructions + schema          1,340 left (needs 783)
+|-- the answer (max_tokens)          512
+|-- instructions + schema          2,876 left (needs 783)
 ```
 
 **It is our limit, not the model's.** The model's `config.json` allows 128,000. We set a lower limit on purpose:
@@ -1079,7 +1079,7 @@ Tried 23 Dec: the same answers as without Docker. The invoice ran read â†’ OCR â
 | 28 | 1,782 to 2,035 |
 | 50 | 2,945 to 3,374 |
 
-It is provisional. The final value comes from the number of line items in real DocILE invoices (`docs/proofs.md`, P2).
+**Lowered to 512 (26 Dec, code review).** The schema no longer has line items, so the reason above is gone. The longest of 1,998 measured first replies was 264 tokens; 512 is about twice that (the margin is a guess). Normal replies run the same, because vLLM allocates KV only as tokens are written. A runaway reply (the model repeating itself) now stops after 512 tokens instead of 2,048 (`docs/proofs.md`, P2).
 
 **Interview question: "Why not use the model's full 128,000 tokens?"**
 

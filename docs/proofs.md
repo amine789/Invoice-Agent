@@ -27,7 +27,7 @@ is a guess, and this file says so.
 | # | Number | Now | Status | Settled by | When |
 |---|---|---|---|---|---|
 | P1 | `max_pages` | 4 | Guess | page counts in DocILE | Mon 14 Dec |
-| P2 | `max_tokens` | 2,048 | Guess | line-item counts in DocILE | Mon 14 Dec |
+| P2 | `max_tokens` | 512 | Measured + guessed margin | longest of 1,998 replies: 264 tokens | Sat 26 Dec |
 | P3 | `max_side` and `dpi` | 1600 px, 150 | Guess | Experiment 1 | Tue 22 Dec |
 | P4 | `--max-model-len` | 16,384 | Derived from P1, P2, P3 | recalculated when they change | |
 | P5 | Model calls per document | 3 | Guess | which call fixes what | after Thu 17 Dec |
@@ -59,7 +59,9 @@ is a guess, and this file says so.
 - **Rule:** the length that covers the chosen share, plus a margin for the spaces the
   model adds. Afterwards, count how many real answers were cut off.
 - **Your decision:** the same share as in P1?
-- **Result:**
+- **Result (26 Dec):** the schema no longer has line items, so the DocILE count isn't needed.
+  The longest of 1,998 first replies saved in `runs/` was 264 tokens. Set to 512, about twice
+  that; the margin is a guess. A runaway reply now stops after 512 tokens instead of 2,048.
 
 ### P3. `max_side` and `dpi`
 
@@ -76,7 +78,7 @@ is a guess, and this file says so.
 ### P4. `--max-model-len`
 
 - **Formula:** pages × tokens of the largest page + instructions and schema + answer.
-- **Now:** 4 × 3,249 + 783 + 2,048 = 15,827, rounded up to 16,384.
+- **Now:** 4 × 3,249 + 783 + 512 = 14,291, still within 16,384 (unchanged).
 - **Measured part:** 783 tokens, counted with the model's tokenizer.
 - **Result:**
 

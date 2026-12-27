@@ -1,11 +1,11 @@
 import json
+import time
 from dataclasses import dataclass
-import time 
+
 from openai import OpenAI
 from pydantic import ValidationError
+
 from invoice_agent.schema import DOCUMENT, Document
-
-
 
 INSTRUCTIONS = """You extract data from business documents. The pictures are the pages of one
 document, in order.
@@ -30,13 +30,12 @@ EXAMPLES = """Examples:
 """  # few-shot: turned off by agent_exam.py --no-examples to measure them
 
 ANSWER_FORMAT = "Answer with JSON that matches this schema:\n"
-
-
 SCHEMA = DOCUMENT.json_schema()
 
 
 class ExtractionError(Exception):
     """The model's reply can't be used as a document."""
+
 
 @dataclass
 class Extraction:
@@ -44,6 +43,7 @@ class Extraction:
     input_tokens: int
     output_tokens: int
     seconds: float
+
 
 def build_messages(urls: list[str]) -> list[dict]:
     pictures = []
@@ -56,15 +56,17 @@ def build_messages(urls: list[str]) -> list[dict]:
 
 
 def extract(urls: list[str], client: OpenAI, model: str) -> Extraction:
-    if len(urls)==0:
-        raise ValueError('no pages to extract from')
+    if len(urls) == 0:
+        raise ValueError("no pages to extract from")
     start = time.perf_counter()
     messages = build_messages(urls)
     response = client.chat.completions.create(
         model=model,
         messages=messages,
         temperature=0,
-        max_tokens=2048,
+        # Measured: the longest of 1,998 first replies was 264 tokens (runs/, 26 Dec).
+        # 512 is about twice that; the margin is a guess. It also stops a runaway reply sooner.
+        max_tokens=512,
         response_format={
             "type": "json_schema",
             "json_schema": {"name": "invoice", "schema": SCHEMA},
@@ -82,10 +84,11 @@ def extract(urls: list[str], client: OpenAI, model: str) -> Extraction:
         raise ExtractionError(f"the reply is not a valid document: {fields}") from None
     return Extraction(
         document=document,
-        input_tokens=response.usage.prompt_tokens,      # in response.usage
-        output_tokens=response.usage.completion_tokens,     # in response.usage
+        input_tokens=response.usage.prompt_tokens,
+        output_tokens=response.usage.completion_tokens,
         seconds=seconds,
     )
+
 
 FILL_INSTRUCTIONS = """You fill gaps in data that was read from a business document.
 You get the text printed on the document, read by OCR, line by line.
