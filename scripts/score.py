@@ -54,12 +54,17 @@ def answers_from(invoice):
     }
 
 
+if len(sys.argv) < 2:
+    sys.exit("usage: score.py <run name> [first]    for example: score.py agent_sroie")
 name = sys.argv[1]
 answer_key = sys.argv[2] if len(sys.argv) > 2 else "invoice"  # "first": the answer before the agent
 counted = {}  # how many times each field was marked
 points = {}  # how many times it was right
 
-for number, line in enumerate(open(f"runs/{name}.jsonl")):
+with open(f"runs/{name}.jsonl") as file:
+    saved_lines = file.readlines()  # "with" closes the file when the block ends
+
+for number, line in enumerate(saved_lines):
     saved = json.loads(line)
 
     if saved.get(answer_key) is None:
