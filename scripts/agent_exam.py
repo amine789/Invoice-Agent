@@ -9,6 +9,8 @@ Final test on the unseen documents 100-199:  scripts/agent_exam.py sroie --test
     (saved as runs/agent_sroie_test.jsonl; run once, change nothing afterwards)
 Throughput test, 16 documents at the same time:  scripts/agent_exam.py sroie --parallel 16
     (saved as runs/agent_sroie_parallel16.jsonl)
+Options combine, and the file name lists them all:  --test --parallel 16
+    (saved as runs/agent_sroie_test_parallel16.jsonl)
 Smaller picture for the model (longest side in pixels, default 1600):
     scripts/agent_exam.py sroie --parallel 16 --max-side 800
     (saved as runs/agent_sroie_parallel16_side800.jsonl)
@@ -32,22 +34,25 @@ from invoice_agent.vlm import ExtractionError
 COUNT = 100
 name = sys.argv[1]
 address, read_right = DATASETS[name]
-output = f"runs/agent_{name}.jsonl"
+# The file name lists every option, so two runs with different options never overwrite
+# each other: --test --parallel 16 -> runs/agent_sroie_test_parallel16.jsonl
+output = f"runs/agent_{name}"
 if "--no-examples" in sys.argv:
     vlm.EXAMPLES = ""  # extract() reads it at call time
-    output = f"runs/agent_{name}_noexamples.jsonl"
+    output += "_noexamples"
 skip = 0
 if "--test" in sys.argv:
     skip = 100  # documents 0-99 were used to develop the prompt and the checks
-    output = f"runs/agent_{name}_test.jsonl"
+    output += "_test"
 parallel = 1
 if "--parallel" in sys.argv:
     parallel = int(sys.argv[sys.argv.index("--parallel") + 1])
-    output = f"runs/agent_{name}_parallel{parallel}.jsonl"
+    output += f"_parallel{parallel}"
 max_side = 1600
 if "--max-side" in sys.argv:
     max_side = int(sys.argv[sys.argv.index("--max-side") + 1])
-    output = output.replace(".jsonl", f"_side{max_side}.jsonl")
+    output += f"_side{max_side}"
+output += ".jsonl"
 
 env = dotenv_values(".env")
 client = OpenAI(base_url=env["IA_VLM_BASE_URL"], api_key=env["IA_VLM_API_KEY"], timeout=90)
@@ -95,5 +100,10 @@ with open(output, "w") as file:
 latencies = sorted(saved["log"]["total_seconds"] for saved in results if saved["log"])
 print()
 print(f"{len(items)} documents, {parallel} at a time, longest side {max_side} px, in {wall:.1f} s")
-print(f"throughput: {len(items) / wall:.2f} documents per second = {len(items) / wall * 3600:.0f} per hour")
-print(f"latency: average {statistics.mean(latencies):.2f} s, p95 {latencies[int(0.95 * len(latencies)) - 1]:.2f} s")
+throughput = len(items) / wall
+print(f"throughput: {throughput:.2f} documents per second = {throughput * 3600:.0f} per hour")
+# Goodput: only the documents that got a usable answer. A timeout counts in throughput, not here.
+succeeded = len(latencies)
+print(f"goodput: {succeeded / wall:.2f} documents per second ({len(items) - succeeded} failed)")
+p95 = latencies[int(0.95 * len(latencies)) - 1]
+print(f"latency: average {statistics.mean(latencies):.2f} s, p95 {p95:.2f} s")
